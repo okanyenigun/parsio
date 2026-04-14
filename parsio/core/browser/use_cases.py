@@ -1,0 +1,1131 @@
+import os
+import time
+from selenium.common.exceptions import (
+    NoSuchElementException,
+    StaleElementReferenceException,
+    ElementClickInterceptedException,
+    ElementNotInteractableException,
+)
+from selenium.webdriver.common.keys import Keys
+from selenium.webdriver.support.ui import Select
+from typing import List, Optional, Dict, Any, Sequence
+from .client import SeleniumClient, resolve_client
+from .utils import to_selenium, Locator
+from ..html.use_cases import (
+    extract_attributes,
+    extract_links,
+    extract_links_in_scope,
+    extract_table_as_records,
+    extract_text_content,
+)
+
+
+def create_client(
+    headless: bool = True,
+    timeout: int = 30,
+    wait_time: int = 1,
+) -> SeleniumClient:
+    """
+    Create and return a :class:`SeleniumClient` for reuse across multiple use cases.
+
+    When you pass this client as ``driver`` to any use case function, that function
+    will not open or close the browser — lifecycle management stays with you::
+
+        client = create_client(headless=False)
+        try:
+            html  = scrape_page_html("https://example.com", driver=client)
+            links = scrape_links_from_page("https://example.com/page", driver=client)
+            text  = scrape_page_text("https://example.com/about", driver=client)
+        finally:
+            client.close()
+    """
+    return SeleniumClient(headless=headless, timeout=timeout, wait_time=wait_time)
+
+
+def close_client(driver: SeleniumClient) -> None:
+    """
+    Close and clean up a :class:`SeleniumClient` created with :func:`create_client`.
+
+    Equivalent to calling ``driver.close()`` directly, but provided as a
+    module-level function for symmetry::
+
+        client = create_client(headless=False)
+        try:
+            html = scrape_page_html("https://example.com", driver=client)
+        finally:
+            close_client(client)
+    """
+    driver.close()
+
+
+def scrape_page_text(
+    url: str,
+    wait_for: Optional[Locator] = None,
+    headless: bool = True,
+    timeout: int = 15,
+    driver: Optional[SeleniumClient] = None,
+) -> str:
+    """
+    Open a page in a browser, wait for it if needed, extract visible page text,
+    and close the browser.
+
+    :param wait_for: Optional ``(strategy, value)`` locator to wait for before
+        reading the page. Example: ``("css", ".main-content")``.
+    :param driver: Optional existing :class:`SeleniumClient`. When provided the
+        browser is not closed after the call.
+    """
+    client, owned = resolve_client(driver, headless, timeout)
+    try:
+        client.go_to(url)
+        if wait_for:
+            client.wait_for_element(to_selenium(wait_for), timeout)
+        html = client.page_source
+    finally:
+        if owned:
+            client.close()
+    return extract_text_content(html)
+
+
+def scrape_page_html(
+    url: str,
+    wait_for: Optional[Locator] = None,
+    headless: bool = True,
+    timeout: int = 15,
+    driver: Optional[SeleniumClient] = None,
+) -> str:
+    """
+    Open a page, optionally wait for a target element, return page source,
+    and close the browser.
+
+    :param wait_for: Optional ``(strategy, value)`` locator to wait for before
+        reading the page. Example: ``("id", "content")``.
+    :param driver: Optional existing :class:`SeleniumClient`. When provided the
+        browser is not closed after the call.
+    """
+    client, owned = resolve_client(driver, headless, timeout)
+    try:
+        client.go_to(url)
+        if wait_for:
+            client.wait_for_element(to_selenium(wait_for), timeout)
+        return client.page_source
+    finally:
+        if owned:
+            client.close()
+
+
+def scrape_links_from_page(
+    url: str,
+    link_locator: Locator = ("tag", "a"),
+    wait_for: Optional[Locator] = None,
+    headless: bool = True,
+    timeout: int = 15,
+    unique_only: bool = True,
+    driver: Optional[SeleniumClient] = None,
+) -> List[str]:
+    """
+    Open a page, collect links matching the locator, and close the browser.
+
+    - Default ``("tag", "a")`` extracts all links on the page.
+    - ``("css", "nav a")`` scopes extraction to elements inside the selector.
+    - All other strategies fall back to full-page link extraction.
+
+    :param link_locator: ``(strategy, value)`` locator. Strategy is a plain string.
+    :param wait_for: Optional ``(strategy, value)`` locator to wait for first.
+    :param driver: Optional existing :class:`SeleniumClient`. When provided the
+        browser is not closed after the call.
+    """
+    client, owned = resolve_client(driver, headless, timeout)
+    try:
+        client.go_to(url)
+        if wait_for:
+            client.wait_for_element(to_selenium(wait_for), timeout)
+        html = client.page_source
+    finally:
+        if owned:
+            client.close()
+
+    strategy, value = link_locator
+    if strategy.lower() == "css":
+        links = extract_links_in_scope(html, value, base_url=url)
+    else:
+        links = extract_links(html, base_url=url)
+
+    if unique_only:
+        seen: set = set()
+        deduped: List[str] = []
+        for link in links:
+            if link not in seen:
+                seen.add(link)
+                deduped.append(link)
+        return deduped
+
+    return links
+
+
+def scrape_table_from_page(
+    url: str,
+    table_locator: Locator,
+    wait_for: Optional[Locator] = None,
+    headless: bool = True,
+    timeout: int = 15,
+    driver: Optional[SeleniumClient] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Open a page, extract a structured HTML table, and close the browser.
+
+    The first row of the table is used as column headers; every subsequent row
+    becomes a dict keyed by those headers.
+
+    :param table_locator: ``(strategy, value)`` locator identifying the target table.
+        ``("css", "table.prices")`` is the most flexible form.
+        ``("id", "results")`` and ``("class", "data-table")`` are also supported.
+        All other strategies fall back to the first table found in the page.
+    :param driver: Optional existing :class:`SeleniumClient`. When provided the
+        browser is not closed after the call.
+    """
+    client, owned = resolve_client(driver, headless, timeout)
+    try:
+        client.go_to(url)
+        if wait_for:
+            client.wait_for_element(to_selenium(wait_for), timeout)
+        html = client.page_source
+    finally:
+        if owned:
+            client.close()
+
+    strategy, value = table_locator
+    if strategy.lower() == "css":
+        css = value
+    elif strategy.lower() == "id":
+        css = f"#{value}"
+    elif strategy.lower() == "class":
+        css = f".{value}"
+    else:
+        css = None
+
+    return extract_table_as_records(html, selector=css)
+
+
+def scrape_cards_from_listing_page(
+    url: str,
+    card_locator: Locator,
+    fields: Dict[str, Locator],
+    wait_for: Optional[Locator] = None,
+    headless: bool = True,
+    timeout: int = 15,
+    limit: Optional[int] = None,
+    driver: Optional[SeleniumClient] = None,
+) -> List[Dict[str, Optional[str]]]:
+    """
+    Open a listing page, locate repeated card elements, extract requested fields
+    from each card, and close the browser.
+
+    :param card_locator: ``(strategy, value)`` locator matching each repeated card.
+        Example: ``("css", "div.product-card")``.
+    :param fields: Mapping of ``field_name -> (strategy, value)`` for sub-elements
+        to extract within each card. Non-existent or stale elements are ``None``.
+        Example: ``{"title": ("css", "h2"), "price": ("css", ".price")}``.
+    :param limit: Cap on the number of cards to process. ``None`` means no limit.
+    :param driver: Optional existing :class:`SeleniumClient`. When provided the
+        browser is not closed after the call.
+    """
+    client, owned = resolve_client(driver, headless, timeout)
+    try:
+        client.go_to(url)
+        if wait_for:
+            client.wait_for_element(to_selenium(wait_for), timeout)
+
+        card_elements = client.find_elements_by_locator(to_selenium(card_locator))
+        if limit is not None:
+            card_elements = card_elements[:limit]
+
+        records: List[Dict[str, Optional[str]]] = []
+        for card in card_elements:
+            record: Dict[str, Optional[str]] = {}
+            for field_name, field_locator in fields.items():
+                try:
+                    el = card.find_element(*to_selenium(field_locator))
+                    record[field_name] = el.text.strip() or None
+                except (NoSuchElementException, StaleElementReferenceException):
+                    record[field_name] = None
+            records.append(record)
+
+        return records
+    finally:
+        if owned:
+            client.close()
+
+
+def scrape_infinite_scroll_html(
+    url: str,
+    wait_for: Optional[Locator] = None,
+    max_scrolls: int = 20,
+    pause_seconds: float = 1.5,
+    scroll_step: int = 500,
+    step_delay: float = 0.3,
+    scroll_anchor_locator: Optional[Locator] = None,
+    overlay_locators: Optional[List[Locator]] = None,
+    headless: bool = True,
+    timeout: int = 15,
+    driver: Optional[SeleniumClient] = None,
+) -> str:
+    """
+    Open a page with infinite scroll, keep scrolling until no new content
+    appears or *max_scrolls* is reached, and return the final page HTML.
+
+    Pass the returned HTML to :func:`parsio.core.html.use_cases.extract_items`
+    (or any other HTML use case) to extract structured data without any
+    further browser round-trips::
+
+        html  = scrape_infinite_scroll_html(url, driver=driver, max_scrolls=5)
+        items = extract_items(html,
+                              item_selector="div[itemprop='itemListElement']",
+                              fields={"name": "h2", "price": "span.price"})
+
+    **Slow / incremental scrolling**
+
+    By default the function scrolls in ``scroll_step``-pixel increments with a
+    ``step_delay``-second pause between each step.  This lets lazy-loaded
+    content appear as each section of the page enters the viewport — jumping
+    straight to the bottom in one shot often skips past unfetched images and
+    product cards.  Tune these values to match the page's load speed::
+
+        # Faster network — smaller pauses
+        html = scrape_infinite_scroll_html(url, scroll_step=800, step_delay=0.15)
+
+        # Slower / heavier pages — larger pauses
+        html = scrape_infinite_scroll_html(url, scroll_step=300, step_delay=0.5)
+
+    **Overlay / cookie-banner handling**
+
+    If the page has a cookie consent banner or any other popup that blocks
+    scrolling, pass its dismiss button(s) as *overlay_locators*::
+
+        html = scrape_infinite_scroll_html(
+            url,
+            driver=driver,
+            overlay_locators=[
+                ("css", "button#accept-cookies"),
+                ("css", "button.close-modal"),
+            ],
+        )
+
+    Whenever a scroll attempt does not move the viewport (``scrollY``
+    unchanged), the function first tries *overlay_locators*, then falls back
+    to automatic overlay detection.  If the retry also fails the function
+    stops to prevent an infinite wait.
+
+    :param wait_for: Optional ``(strategy, value)`` locator to wait for before
+        starting to scroll.
+    :param max_scrolls: Maximum number of scroll attempts (full bottom-sweeps).
+    :param pause_seconds: Seconds to wait after each full sweep before checking
+        whether new content loaded.
+    :param scroll_step: Pixels per incremental scroll step within each sweep.
+        Smaller = slower but gives more time for lazy content to load.
+    :param step_delay: Seconds to pause between each incremental step.
+    :param scroll_anchor_locator: Optional ``(strategy, value)`` locator used
+        to detect when new content has loaded. If given, the function counts
+        matching elements before and after each scroll; scrolling stops when
+        the count stops growing. When ``None`` the page height is used instead.
+    :param overlay_locators: Optional list of ``(strategy, value)`` locators
+        for overlay / popup dismiss buttons. Tried in order when a scroll does
+        not move the viewport.
+    :param driver: Optional existing :class:`SeleniumClient`. When provided the
+        browser is not closed after the call.
+    :return: Full page HTML after all scrolling is complete.
+    """
+    client, owned = resolve_client(driver, headless, timeout)
+    try:
+        client.go_to(url)
+        if wait_for:
+            client.wait_for_element(to_selenium(wait_for), timeout)
+
+        for _ in range(max_scrolls):
+            if scroll_anchor_locator:
+                prev_count = len(
+                    client.find_elements_by_locator(to_selenium(scroll_anchor_locator))
+                )
+
+            prev_height: int = client.execute_script(
+                "return document.body.scrollHeight"
+            )
+            scrolled = client.scroll_to_bottom_slowly(
+                step=scroll_step, step_delay=step_delay
+            )
+            time.sleep(pause_seconds)
+
+            if not scrolled:
+                # Viewport did not move — try to dismiss any blocking overlay.
+                dismissed = False
+
+                # First: try explicit overlay_locators provided by the caller.
+                if overlay_locators:
+                    for ol in overlay_locators:
+                        try:
+                            btn = client.find_element_by_locator(to_selenium(ol))
+                            btn.click()
+                            time.sleep(0.5)
+                            dismissed = True
+                            break
+                        except (
+                            NoSuchElementException,
+                            ElementClickInterceptedException,
+                            ElementNotInteractableException,
+                        ):
+                            continue
+
+                # Second: if none of the explicit locators worked, try auto-inference.
+                if not dismissed:
+                    print(
+                        "[scrape_infinite_scroll_html] Scroll blocked — "
+                        "attempting automatic overlay detection..."
+                    )
+                    dismissed = client.dismiss_overlays()
+                    if dismissed:
+                        print(
+                            "[scrape_infinite_scroll_html] Overlay dismissed automatically. "
+                            "Retrying scroll..."
+                        )
+                    else:
+                        print(
+                            "[scrape_infinite_scroll_html] WARNING: no overlay detected. "
+                            "The page may not be scrollable, or the popup uses an unusual "
+                            "structure. Try passing `overlay_locators` manually."
+                        )
+
+                if dismissed:
+                    # Retry the scroll once after dismissing the overlay.
+                    scrolled = client.scroll_to_bottom_slowly(
+                        step=scroll_step, step_delay=step_delay
+                    )
+                    time.sleep(pause_seconds)
+
+                if not scrolled:
+                    # Still blocked or already at the bottom — stop.
+                    break
+
+            if scroll_anchor_locator:
+                new_count = len(
+                    client.find_elements_by_locator(to_selenium(scroll_anchor_locator))
+                )
+                if new_count <= prev_count:
+                    break
+            else:
+                new_height: int = client.execute_script(
+                    "return document.body.scrollHeight"
+                )
+                if new_height <= prev_height:
+                    break
+
+        return client.page_source
+    finally:
+        if owned:
+            client.close()
+
+
+def scrape_infinite_scroll_attributes(
+    url: str,
+    tag: str,
+    attribute: str,
+    wait_for: Optional[Locator] = None,
+    max_scrolls: int = 20,
+    pause_seconds: float = 1.5,
+    scroll_step: int = 500,
+    step_delay: float = 0.3,
+    scroll_anchor_locator: Optional[Locator] = None,
+    overlay_locators: Optional[List[Locator]] = None,
+    headless: bool = True,
+    timeout: int = 15,
+    driver: Optional[SeleniumClient] = None,
+) -> List[str]:
+    """
+    Scroll through an infinite-scroll page and return a flat list of attribute
+    values extracted from every matching tag in the final HTML.
+
+    This is a convenience wrapper around :func:`scrape_infinite_scroll_html`
+    and :func:`~parsio.core.html.use_cases.extract_attributes`.  Use it when
+    you need a single attribute from a specific tag type across all loaded
+    content (e.g. every ``href`` from every ``<a>``, or every ``src`` from
+    every ``<img>``) without building a full item/field mapping::
+
+        # All product page URLs (href) from <a> tags after scrolling
+        urls = scrape_infinite_scroll_attributes(
+            url, tag="a", attribute="href", driver=driver, max_scrolls=5
+        )
+
+        # All image sources after scrolling
+        srcs = scrape_infinite_scroll_attributes(
+            url, tag="img", attribute="src", driver=driver, max_scrolls=5
+        )
+
+    All scroll, overlay, and timing parameters behave identically to
+    :func:`scrape_infinite_scroll_html`.
+
+    :param tag: HTML tag name to search for (e.g. ``"a"``, ``"img"``).
+    :param attribute: Attribute name to extract from each matching tag
+        (e.g. ``"href"``, ``"src"``, ``"data-url"``).
+    :param wait_for: Optional ``(strategy, value)`` locator to wait for before
+        starting to scroll.
+    :param max_scrolls: Maximum number of scroll sweeps.
+    :param pause_seconds: Seconds to wait after each sweep.
+    :param scroll_step: Pixels per incremental scroll step.
+    :param step_delay: Seconds to pause between each step.
+    :param scroll_anchor_locator: Optional locator used to detect new content.
+    :param overlay_locators: Optional list of locators for overlay dismiss buttons.
+    :param driver: Optional existing :class:`SeleniumClient`.
+    :return: List of attribute value strings (duplicates preserved).
+    """
+    html = scrape_infinite_scroll_html(
+        url=url,
+        wait_for=wait_for,
+        max_scrolls=max_scrolls,
+        pause_seconds=pause_seconds,
+        scroll_step=scroll_step,
+        step_delay=step_delay,
+        scroll_anchor_locator=scroll_anchor_locator,
+        overlay_locators=overlay_locators,
+        headless=headless,
+        timeout=timeout,
+        driver=driver,
+    )
+    return extract_attributes(html, tag=tag, attribute=attribute)
+
+
+def scrape_load_more_listing(
+    url: str,
+    load_more_locator: Locator,
+    item_locator: Locator,
+    fields: Dict[str, Locator],
+    wait_for: Optional[Locator] = None,
+    max_clicks: int = 50,
+    headless: bool = True,
+    timeout: int = 15,
+    limit: Optional[int] = None,
+    driver: Optional[SeleniumClient] = None,
+) -> List[Dict[str, Optional[str]]]:
+    """
+    Open a listing page, repeatedly click a 'load more' button, extract items,
+    and close the browser.
+
+    :param load_more_locator: ``(strategy, value)`` locator for the 'load more' button.
+    :param item_locator: ``(strategy, value)`` locator matching each repeated item.
+    :param fields: Mapping of ``field_name -> (strategy, value)`` sub-locators
+        relative to each item element.
+    :param max_clicks: Maximum number of 'load more' clicks before stopping.
+    :param limit: Stop after collecting this many items. ``None`` means no limit.
+    :param driver: Optional existing :class:`SeleniumClient`. When provided the
+        browser is not closed after the call.
+    """
+    client, owned = resolve_client(driver, headless, timeout)
+    try:
+        client.go_to(url)
+        if wait_for:
+            client.wait_for_element(to_selenium(wait_for), timeout)
+
+        collected: List[Dict[str, Optional[str]]] = []
+        processed = 0
+
+        for click_num in range(max_clicks + 1):  # +1: harvest initial state first
+            elements = client.find_elements_by_locator(to_selenium(item_locator))
+            for el in elements[processed:]:
+                record: Dict[str, Optional[str]] = {}
+                for field_name, field_locator in fields.items():
+                    try:
+                        child = el.find_element(*to_selenium(field_locator))
+                        record[field_name] = child.text.strip() or None
+                    except (NoSuchElementException, StaleElementReferenceException):
+                        record[field_name] = None
+                collected.append(record)
+                processed += 1
+                if limit is not None and len(collected) >= limit:
+                    return collected
+
+            if click_num == max_clicks:
+                break
+
+            try:
+                btn = client.find_element_by_locator(to_selenium(load_more_locator))
+                btn.click()
+                time.sleep(1.5)
+            except (
+                NoSuchElementException,
+                ElementClickInterceptedException,
+                ElementNotInteractableException,
+            ):
+                break  # Button gone or disabled — listing exhausted
+
+        return collected
+    finally:
+        if owned:
+            client.close()
+
+
+def apply_filters_and_scrape_results(
+    url: str,
+    filter_actions: Sequence[Dict[str, Any]],
+    result_item_locator: Locator,
+    fields: Dict[str, Locator],
+    wait_for: Optional[Locator] = None,
+    headless: bool = True,
+    timeout: int = 15,
+    limit: Optional[int] = None,
+    driver: Optional[SeleniumClient] = None,
+) -> List[Dict[str, Optional[str]]]:
+    """
+    Open a page, apply a sequence of UI filter actions, extract result items,
+    and close the browser.
+
+    Each action in ``filter_actions`` is a :class:`dict` with the following keys:
+
+    * ``"locator"`` — ``(strategy, value)`` :data:`Locator` for the UI element.
+    * ``"action"`` — one of ``"click"``, ``"type"``, or ``"select"``.
+    * ``"value"`` — required for ``"type"`` (text to enter) and ``"select"``
+      (visible option text or value attribute). Ignored for ``"click"``.
+    * ``"wait_after"`` — optional :class:`float` seconds to pause after the action
+      (default ``0.5``).
+
+    Example::
+
+        filter_actions = [
+            {"action": "click",  "locator": ("css", "#toggle-filters")},
+            {"action": "select", "locator": ("css", "select#category"),
+             "value": "Electronics", "wait_after": 1.0},
+            {"action": "type",   "locator": ("css", "input#min-price"),
+             "value": "100"},
+            {"action": "click",  "locator": ("css", "button#apply-filters"),
+             "wait_after": 2.0},
+        ]
+
+    :param filter_actions: Ordered list of action dicts as described above.
+    :param result_item_locator: ``(strategy, value)`` locator matching each result item.
+    :param fields: Mapping of ``field_name -> (strategy, value)`` sub-locators
+        relative to each item element.
+    :param wait_for: Optional locator to wait for before starting filter actions.
+    :param limit: Stop after collecting this many items. ``None`` means no limit.
+    :param driver: Optional existing :class:`SeleniumClient`. When provided the
+        browser is not closed after the call.
+    """
+    client, owned = resolve_client(driver, headless, timeout)
+    try:
+        client.go_to(url)
+        if wait_for:
+            client.wait_for_element(to_selenium(wait_for), timeout)
+
+        for action_def in filter_actions:
+            locator: Locator = action_def["locator"]
+            action: str = action_def["action"].lower()
+            value: Any = action_def.get("value")
+            wait_after: float = float(action_def.get("wait_after", 0.5))
+
+            el = client.find_element_by_locator(to_selenium(locator))
+
+            if action == "click":
+                el.click()
+            elif action == "type":
+                el.clear()
+                el.send_keys(str(value))
+            elif action == "select":
+                sel = Select(el)
+                try:
+                    sel.select_by_visible_text(str(value))
+                except NoSuchElementException:
+                    sel.select_by_value(str(value))
+            else:
+                raise ValueError(
+                    f"Unknown filter action {action!r}. "
+                    "Valid options: 'click', 'type', 'select'."
+                )
+
+            if wait_after > 0:
+                time.sleep(wait_after)
+
+        collected: List[Dict[str, Optional[str]]] = []
+        elements = client.find_elements_by_locator(to_selenium(result_item_locator))
+        for el in elements:
+            record: Dict[str, Optional[str]] = {}
+            for field_name, field_locator in fields.items():
+                try:
+                    child = el.find_element(*to_selenium(field_locator))
+                    record[field_name] = child.text.strip() or None
+                except (NoSuchElementException, StaleElementReferenceException):
+                    record[field_name] = None
+            collected.append(record)
+            if limit is not None and len(collected) >= limit:
+                break
+
+        return collected
+    finally:
+        if owned:
+            client.close()
+
+
+def login_and_scrape_page(
+    url: str,
+    username: str,
+    password: str,
+    username_locator: Locator,
+    password_locator: Locator,
+    submit_locator: Locator,
+    target_url: Optional[str] = None,
+    wait_for_login_success: Optional[Locator] = None,
+    extract: str = "html",
+    headless: bool = True,
+    timeout: int = 20,
+) -> Any:
+    """
+    Open a login page, authenticate, optionally navigate to a target page,
+    extract content, and close the browser.
+
+    :param url: URL of the login page.
+    :param username: Credential to type into the username/email field.
+    :param password: Credential to type into the password field.
+    :param username_locator: ``(strategy, value)`` locator for the username input.
+    :param password_locator: ``(strategy, value)`` locator for the password input.
+    :param submit_locator: ``(strategy, value)`` locator for the submit/login button.
+    :param target_url: URL to navigate to after a successful login.  When
+        ``None`` the current post-login page is used.
+    :param wait_for_login_success: Optional locator to wait for after submitting
+        credentials to confirm login succeeded before continuing.
+    :param extract: What to return from the target page.  One of:
+
+        * ``"html"`` — raw page source (default)
+        * ``"text"`` — visible text via :func:`extract_text_content`
+        * ``"links"`` — list of links via :func:`extract_links`
+    """
+    client = SeleniumClient(headless=headless, timeout=timeout)
+    try:
+        client.go_to(url)
+
+        user_el = client.find_element_by_locator(to_selenium(username_locator))
+        user_el.clear()
+        user_el.send_keys(username)
+
+        pwd_el = client.find_element_by_locator(to_selenium(password_locator))
+        pwd_el.clear()
+        pwd_el.send_keys(password)
+
+        client.find_element_by_locator(to_selenium(submit_locator)).click()
+
+        if wait_for_login_success:
+            client.wait_for_element(to_selenium(wait_for_login_success), timeout)
+
+        if target_url:
+            client.go_to(target_url)
+
+        html = client.page_source
+
+        extract = extract.lower()
+        if extract == "text":
+            return extract_text_content(html)
+        if extract == "links":
+            base = target_url or client.current_url
+            return extract_links(html, base_url=base)
+        return html
+    finally:
+        client.close()
+
+
+def submit_form(
+    url: str,
+    field_values: Dict[str, Any],
+    field_locators: Dict[str, Locator],
+    submit_locator: Locator,
+    success_locator: Optional[Locator] = None,
+    wait_for: Optional[Locator] = None,
+    headless: bool = True,
+    timeout: int = 20,
+    driver: Optional[SeleniumClient] = None,
+) -> bool:
+    """
+    Open a form page, fill fields, submit the form, optionally verify success,
+    and close the browser.  Returns ``True`` when the success indicator is found
+    (or when no ``success_locator`` is given), ``False`` otherwise.
+
+    Supported input types are detected automatically:
+
+    * ``<input type="checkbox">`` / ``<input type="radio">`` — checked when the
+      value is truthy, unchecked when falsy.
+    * ``<select>`` — chosen by visible text, with fallback to value attribute.
+    * Everything else — cleared and filled with :meth:`send_keys`.
+
+    :param field_values: Mapping of ``field_name -> value`` to enter.
+    :param field_locators: Mapping of ``field_name -> (strategy, value)`` locator.
+        Keys must match those in ``field_values``.
+    :param submit_locator: ``(strategy, value)`` locator for the submit button.
+    :param success_locator: Optional ``(strategy, value)`` locator to wait for
+        after submission.  Its presence is used as the success signal.
+    :param driver: Optional existing :class:`SeleniumClient`. When provided the
+        browser is not closed after the call.
+    """
+    client, owned = resolve_client(driver, headless, timeout)
+    try:
+        client.go_to(url)
+        if wait_for:
+            client.wait_for_element(to_selenium(wait_for), timeout)
+
+        for field_name, value in field_values.items():
+            locator = field_locators.get(field_name)
+            if locator is None:
+                raise ValueError(f"No locator provided for field {field_name!r}")
+            el = client.find_element_by_locator(to_selenium(locator))
+            tag = el.tag_name.lower()
+            input_type = (el.get_attribute("type") or "").lower()
+
+            if tag == "select":
+                sel = Select(el)
+                try:
+                    sel.select_by_visible_text(str(value))
+                except NoSuchElementException:
+                    sel.select_by_value(str(value))
+            elif input_type in ("checkbox", "radio"):
+                currently_selected = el.is_selected()
+                should_select = bool(value)
+                if should_select != currently_selected:
+                    el.click()
+            else:
+                el.clear()
+                el.send_keys(str(value))
+
+        client.find_element_by_locator(to_selenium(submit_locator)).click()
+
+        if success_locator is None:
+            return True
+
+        try:
+            client.wait_for_element(to_selenium(success_locator), timeout)
+            return True
+        except Exception:
+            return False
+    finally:
+        if owned:
+            client.close()
+
+
+def search_site_and_extract_results(
+    url: str,
+    query: str,
+    search_input_locator: Locator,
+    result_item_locator: Locator,
+    fields: Dict[str, Locator],
+    submit_locator: Optional[Locator] = None,
+    wait_for: Optional[Locator] = None,
+    wait_for_results: Optional[Locator] = None,
+    headless: bool = True,
+    timeout: int = 20,
+    limit: Optional[int] = None,
+    driver: Optional[SeleniumClient] = None,
+) -> List[Dict[str, Optional[str]]]:
+    """
+    Open a page, type a query into a search input, submit it, extract result
+    items, and close the browser.
+
+    Submission strategy:
+
+    * When ``submit_locator`` is given the corresponding button is clicked.
+    * When ``submit_locator`` is ``None`` ``RETURN`` is sent to the input
+      instead (works for most search bars).
+
+    :param query: Search string to type.
+    :param search_input_locator: ``(strategy, value)`` locator for the search box.
+    :param submit_locator: Optional ``(strategy, value)`` locator for a search
+        button.  Pass ``None`` to submit via ``RETURN`` key.
+    :param result_item_locator: ``(strategy, value)`` locator matching each result.
+    :param fields: Mapping of ``field_name -> (strategy, value)`` sub-locators
+        relative to each result item.
+    :param wait_for: Optional locator to wait for before typing the query.
+    :param wait_for_results: Optional locator to wait for after submitting to
+        let results load before extraction (e.g. the first result item).
+    :param limit: Cap on the number of results to return.
+    :param driver: Optional existing :class:`SeleniumClient`. When provided the
+        browser is not closed after the call.
+    """
+    client, owned = resolve_client(driver, headless, timeout)
+    try:
+        client.go_to(url)
+        if wait_for:
+            client.wait_for_element(to_selenium(wait_for), timeout)
+
+        search_el = client.find_element_by_locator(to_selenium(search_input_locator))
+        search_el.clear()
+        search_el.send_keys(query)
+
+        if submit_locator is not None:
+            client.find_element_by_locator(to_selenium(submit_locator)).click()
+        else:
+            search_el.send_keys(Keys.RETURN)
+
+        if wait_for_results:
+            client.wait_for_element(to_selenium(wait_for_results), timeout)
+        else:
+            time.sleep(1.5)
+
+        result_elements = client.find_elements_by_locator(
+            to_selenium(result_item_locator)
+        )
+        if limit is not None:
+            result_elements = result_elements[:limit]
+
+        collected: List[Dict[str, Optional[str]]] = []
+        for el in result_elements:
+            record: Dict[str, Optional[str]] = {}
+            for field_name, field_locator in fields.items():
+                try:
+                    child = el.find_element(*to_selenium(field_locator))
+                    record[field_name] = child.text.strip() or None
+                except (NoSuchElementException, StaleElementReferenceException):
+                    record[field_name] = None
+            collected.append(record)
+
+        return collected
+    finally:
+        if owned:
+            client.close()
+
+
+def scrape_paginated_listing(
+    url: str,
+    item_locator: Locator,
+    fields: Dict[str, Locator],
+    next_page_locator: Locator,
+    wait_for: Optional[Locator] = None,
+    max_pages: int = 10,
+    headless: bool = True,
+    timeout: int = 20,
+    limit: Optional[int] = None,
+    driver: Optional[SeleniumClient] = None,
+) -> List[Dict[str, Optional[str]]]:
+    """
+    Open a paginated listing, traverse pages by clicking the next-page control,
+    extract items from each page, and close the browser.
+
+    :param item_locator: ``(strategy, value)`` locator matching each item on a page.
+    :param fields: Mapping of ``field_name -> (strategy, value)`` sub-locators
+        relative to each item element.
+    :param next_page_locator: ``(strategy, value)`` locator for the 'next page' button.
+    :param max_pages: Hard cap on pages to visit (including the first).
+    :param limit: Stop after collecting this many items. ``None`` means no limit.
+    :param driver: Optional existing :class:`SeleniumClient`. When provided the
+        browser is not closed after the call.
+    """
+    client, owned = resolve_client(driver, headless, timeout)
+    try:
+        client.go_to(url)
+        if wait_for:
+            client.wait_for_element(to_selenium(wait_for), timeout)
+
+        collected: List[Dict[str, Optional[str]]] = []
+
+        for _ in range(max_pages):
+            elements = client.find_elements_by_locator(to_selenium(item_locator))
+            for el in elements:
+                record: Dict[str, Optional[str]] = {}
+                for field_name, field_locator in fields.items():
+                    try:
+                        child = el.find_element(*to_selenium(field_locator))
+                        record[field_name] = child.text.strip() or None
+                    except (NoSuchElementException, StaleElementReferenceException):
+                        record[field_name] = None
+                collected.append(record)
+                if limit is not None and len(collected) >= limit:
+                    return collected
+
+            try:
+                next_btn = client.find_element_by_locator(
+                    to_selenium(next_page_locator)
+                )
+                prev_url = client.current_url
+                next_btn.click()
+                time.sleep(1.5)
+                if client.current_url == prev_url:
+                    break  # URL unchanged — button was likely disabled
+            except (
+                NoSuchElementException,
+                ElementClickInterceptedException,
+                ElementNotInteractableException,
+            ):
+                break  # No next page — listing exhausted
+
+        return collected
+    finally:
+        if owned:
+            client.close()
+
+
+def take_page_screenshot(
+    url: str,
+    output_path: str,
+    wait_for: Optional[Locator] = None,
+    full_page: bool = False,
+    headless: bool = True,
+    timeout: int = 15,
+    driver: Optional[SeleniumClient] = None,
+) -> str:
+    """
+    Open a page, capture a screenshot, save it to *output_path*, and close the
+    browser.  Returns the resolved absolute path of the saved file.
+
+    :param output_path: Destination file path (PNG).  Parent directories must
+        exist. If the path has no extension ``.png`` is appended automatically.
+    :param full_page: When ``True`` the browser window is temporarily resized to
+        the full scrollable height of the page before capturing, then restored.
+        Requires JavaScript support (standard in all supported browsers).
+    :param driver: Optional existing :class:`SeleniumClient`. When provided the
+        browser is not closed after the call.
+    :returns: Absolute path of the saved screenshot file.
+    """
+    if not output_path.lower().endswith(".png"):
+        output_path = output_path + ".png"
+    output_path = os.path.abspath(output_path)
+
+    client, owned = resolve_client(driver, headless, timeout)
+    try:
+        client.go_to(url)
+        if wait_for:
+            client.wait_for_element(to_selenium(wait_for), timeout)
+
+        if full_page:
+            original_size = client.get_window_size()
+            total_height = client.execute_script(
+                "return document.body.parentNode.scrollHeight"
+            )
+            viewport_width = original_size["width"]
+            client.set_window_size(viewport_width, total_height)
+            try:
+                client.save_screenshot(output_path)
+            finally:
+                client.set_window_size(original_size["width"], original_size["height"])
+        else:
+            client.save_screenshot(output_path)
+
+        return output_path
+    finally:
+        if owned:
+            client.close()
+
+
+def monitor_page_for_change(
+    url: str,
+    target_locator: Locator,
+    previous_value: Optional[str] = None,
+    attribute: Optional[str] = None,
+    wait_for: Optional[Locator] = None,
+    headless: bool = True,
+    timeout: int = 15,
+    driver: Optional[SeleniumClient] = None,
+) -> Dict[str, Any]:
+    """
+    Open a page, inspect a target element or attribute, compare with a prior
+    value, and return a change summary dict.
+
+    The returned dict always contains:
+
+    * ``"found"`` — ``bool``: whether the element was located.
+    * ``"current_value"`` — ``str | None``: current text or attribute value.
+    * ``"previous_value"`` — ``str | None``: the value passed in.
+    * ``"changed"`` — ``bool``: ``True`` when the element was found *and* the
+      value differs from *previous_value* (``None`` previous_value always
+      reports ``changed=True`` when an element is found).
+    * ``"url"`` — the resolved URL of the page at the time of inspection.
+
+    :param target_locator: ``(strategy, value)`` locator for the element to watch.
+    :param previous_value: Last known value to compare against. Pass ``None`` if
+        this is the first check.
+    :param attribute: HTML attribute to read (e.g. ``"href"``, ``"data-count"``).
+        When ``None`` the visible ``.text`` of the element is used instead.
+    :param driver: Optional existing :class:`SeleniumClient`. When provided the
+        browser is not closed after the call.
+    """
+    client, owned = resolve_client(driver, headless, timeout)
+    try:
+        client.go_to(url)
+        if wait_for:
+            client.wait_for_element(to_selenium(wait_for), timeout)
+
+        current_value: Optional[str] = None
+        found = False
+        try:
+            el = client.find_element_by_locator(to_selenium(target_locator))
+            found = True
+            if attribute:
+                current_value = el.get_attribute(attribute)
+            else:
+                current_value = el.text.strip() or None
+        except NoSuchElementException:
+            pass
+
+        changed = found and (current_value != previous_value)
+
+        return {
+            "found": found,
+            "current_value": current_value,
+            "previous_value": previous_value,
+            "changed": changed,
+            "url": client.current_url,
+        }
+    finally:
+        if owned:
+            client.close()
+
+
+def extract_from_modal_workflow(
+    url: str,
+    trigger_locator: Locator,
+    modal_locator: Locator,
+    fields: Dict[str, Locator],
+    wait_for: Optional[Locator] = None,
+    close_modal_locator: Optional[Locator] = None,
+    headless: bool = True,
+    timeout: int = 20,
+    driver: Optional[SeleniumClient] = None,
+) -> Dict[str, Optional[str]]:
+    """
+    Open a page, click a trigger to open a modal or popup, extract data from
+    within it, optionally close it, and close the browser.
+
+    :param trigger_locator: ``(strategy, value)`` locator for the element that
+        opens the modal (button, link, etc.).
+    :param modal_locator: ``(strategy, value)`` locator for the modal container.
+        The function waits for this element to be present before extracting.
+    :param fields: Mapping of ``field_name -> (strategy, value)`` sub-locators
+        scoped to the modal container element.
+    :param wait_for: Optional locator to wait for on the page before clicking
+        the trigger (e.g. the trigger button itself becoming available).
+    :param close_modal_locator: Optional ``(strategy, value)`` locator for a
+        close/dismiss button inside (or outside) the modal.  When provided the
+        button is clicked after extraction.  Failures are silently ignored so
+        the collected data is always returned.
+    :param driver: Optional existing :class:`SeleniumClient`. When provided the
+        browser is not closed after the call.
+    """
+    client, owned = resolve_client(driver, headless, timeout)
+    try:
+        client.go_to(url)
+        if wait_for:
+            client.wait_for_element(to_selenium(wait_for), timeout)
+
+        client.find_element_by_locator(to_selenium(trigger_locator)).click()
+        client.wait_for_element(to_selenium(modal_locator), timeout)
+        modal_el = client.find_element_by_locator(to_selenium(modal_locator))
+
+        record: Dict[str, Optional[str]] = {}
+        for field_name, field_locator in fields.items():
+            try:
+                child = modal_el.find_element(*to_selenium(field_locator))
+                record[field_name] = child.text.strip() or None
+            except (NoSuchElementException, StaleElementReferenceException):
+                record[field_name] = None
+
+        if close_modal_locator:
+            try:
+                client.find_element_by_locator(to_selenium(close_modal_locator)).click()
+            except (
+                NoSuchElementException,
+                ElementClickInterceptedException,
+                ElementNotInteractableException,
+            ):
+                pass  # Best-effort close — data already collected
+
+        return record
+    finally:
+        if owned:
+            client.close()

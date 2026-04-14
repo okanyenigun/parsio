@@ -1,0 +1,471 @@
+import time
+import undetected_chromedriver as uc
+from selenium.webdriver.common.by import By
+from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.support import expected_conditions as EC
+from typing import Optional, List, Tuple
+from .decorators import retry_browser
+from .utils import detect_chrome_path_and_version
+
+
+class SeleniumClient:
+    def __init__(
+        self,
+        driver: Optional[uc.Chrome] = None,
+        headless: bool = True,
+        wait_time: int = 1,
+        timeout: int = 30,
+        binary_location: Optional[str] = None,
+        version_main: Optional[int] = None,
+    ):
+        self._binary_location = binary_location
+        self._version_main = version_main
+        self._headless = headless
+        self._wait_time = wait_time
+        self._timeout = timeout
+        self._stored_url: Optional[str] = None
+        if driver is None:
+            self._initialize_driver()
+        else:
+            self._driver = driver
+
+        self._by_mapping = {
+            "id": By.ID,
+            "name": By.NAME,
+            "class": By.CLASS_NAME,
+            "tag": By.TAG_NAME,
+            "link": By.LINK_TEXT,
+            "partial_link": By.PARTIAL_LINK_TEXT,
+            "css_selector": By.CSS_SELECTOR,
+            "xpath": By.XPATH,
+        }
+
+    @property
+    def page_source(self) -> str:
+        return self._driver.page_source
+
+    @property
+    def current_url(self) -> str:
+        return self._driver.current_url
+
+    ######## Public API ########
+
+    def close(self) -> None:
+        if self._driver:
+            try:
+                self._driver.quit()
+            except Exception as e:
+                print(f"[INFO] Error closing driver: {e}")
+                # Force kill Chrome processes if quit fails
+                try:
+                    import psutil
+
+                    for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+                        try:
+                            cmdline = proc.info.get("cmdline", [])
+                            if cmdline and any(
+                                "chrome" in str(arg).lower() for arg in cmdline
+                            ):
+                                if any(
+                                    "chromedriver" in str(arg).lower()
+                                    or "undetected" in str(arg).lower()
+                                    for arg in cmdline
+                                ):
+                                    proc.kill()
+                                    print(
+                                        f"[INFO] Killed orphaned Chrome process: {proc.info['pid']}"
+                                    )
+                        except (psutil.NoSuchProcess, psutil.AccessDenied):
+                            pass
+                except ImportError:
+                    print("[WARN] psutil not available for process cleanup")
+            finally:
+                self._driver = None
+
+    def quit(self) -> None:
+        self.close()
+
+    def refresh_page(self) -> None:
+        self._driver.refresh()
+        time.sleep(self._wait_time)
+
+    def restart_browser(self) -> None:
+        self.close()
+        time.sleep(self._wait_time * 2)
+        self._initialize_driver()
+        return
+
+    @retry_browser(max_retries=3, enable_progressive=True)
+    def go_to(
+        self,
+        url: str,
+        wait_element: Optional[str] = None,
+        wait_by: Optional[str] = None,
+    ) -> None:
+        self._ensure_window()
+        self._driver.get(url)
+        time.sleep(self._wait_time)
+
+        if wait_element and wait_by:
+            locator = self._by_mapping.get(wait_by.lower())
+            if not locator:
+                raise ValueError(f"Unsupported wait_by value: {wait_by}")
+            WebDriverWait(self._driver, self._wait_time * 10).until(
+                EC.presence_of_element_located((locator, wait_element))
+            )
+        else:
+            self._driver.implicitly_wait(self._wait_time * 10)
+        return
+
+    def find_element(self, by: str, value: str) -> Optional[object]:
+        locator = self._by_mapping.get(by.lower())
+        if not locator:
+            raise ValueError(f"Unsupported by value: {by}")
+        return self._driver.find_element(locator, value)
+
+    def find_elements(self, by: str, value: str) -> List[object]:
+        locator = self._by_mapping.get(by.lower())
+        if not locator:
+            raise ValueError(f"Unsupported by value: {by}")
+        return self._driver.find_elements(locator, value)
+
+    def scroll_to_bottom(self) -> bool:
+        """
+        Scroll the page to the bottom and return whether the viewport actually moved.
+
+        Returns ``True`` when ``window.scrollY`` changed after the scroll
+        (i.e. the page accepted the scroll command), ``False`` when the position
+        stayed the same — which usually means an overlay or popup is blocking
+        interaction, or the page is not scrollable.
+        """
+        prev_y: int = self._driver.execute_script("return window.scrollY;")
+        self._driver.execute_script("window.scrollTo(0, document.body.scrollHeight);")
+        time.sleep(self._wait_time)
+        new_y: int = self._driver.execute_script("return window.scrollY;")
+        return new_y > prev_y
+
+    def scroll_to_bottom_slowly(self, step: int = 500, step_delay: float = 0.3) -> bool:
+        """
+        Scroll to the bottom in incremental steps so that lazy-loaded content
+        has time to appear as each portion of the page enters the viewport.
+
+        :param step: Pixels to scroll per step.
+        :param step_delay: Seconds to pause between each step.
+        :returns: ``True`` if the viewport moved at all, ``False`` otherwise.
+        """
+        prev_y: int = self._driver.execute_script("return window.scrollY;")
+        total_height: int = self._driver.execute_script(
+            "return document.body.scrollHeight;"
+        )
+        current_y: int = prev_y
+
+        while current_y < total_height:
+            current_y = min(current_y + step, total_height)
+            self._driver.execute_script(f"window.scrollTo(0, {current_y});")
+            time.sleep(step_delay)
+
+        new_y: int = self._driver.execute_script("return window.scrollY;")
+        return new_y > prev_y
+
+    def click(self, wait_element: str, wait_by: str) -> None:
+        locator = self._by_mapping.get(wait_by.lower())
+        if not locator:
+            raise ValueError(f"Unsupported by value: {wait_by}")
+
+        element = WebDriverWait(self._driver, self._timeout).until(
+            EC.element_to_be_clickable((locator, wait_element))
+        )
+        element.click()
+        time.sleep(self._wait_time)
+        return
+
+    ######## Context Manager & Destructor #######
+    def __enter__(self):
+        """Context manager entry"""
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        """Context manager exit - ensures cleanup"""
+        self.close()
+        return False
+
+    def __del__(self):
+        """Destructor to ensure browser cleanup on object deletion"""
+        try:
+            self.close()
+        except Exception:
+            pass
+
+    ######## Internal Methods ########
+
+    def _initialize_driver(self):
+        options = uc.ChromeOptions()
+        if self._binary_location:
+            options.binary_location = self._binary_location
+
+        # Set page load strategy to 'eager' to not wait for all resources
+        options.page_load_strategy = "eager"
+
+        # Critical stability options
+        options.add_argument("--no-sandbox")
+        options.add_argument("--disable-dev-shm-usage")
+        options.add_argument("--disable-gpu")
+        options.add_argument("--window-size=1920,1080")
+        options.add_argument("--disable-infobars")
+        options.add_argument("--disable-notifications")
+        options.add_argument("--disable-popup-blocking")
+
+        # Additional stability options to prevent crashes
+        options.add_argument("--disable-blink-features=AutomationControlled")
+        options.add_argument("--disable-extensions")
+        options.add_argument("--no-first-run")
+        options.add_argument("--no-default-browser-check")
+        options.add_argument("--disable-background-networking")
+        options.add_argument("--disable-background-timer-throttling")
+        options.add_argument("--disable-backgrounding-occluded-windows")
+        options.add_argument("--disable-breakpad")
+        options.add_argument("--disable-component-extensions-with-background-pages")
+        options.add_argument("--disable-features=TranslateUI,BlinkGenPropertyTrees")
+        options.add_argument("--disable-ipc-flooding-protection")
+        options.add_argument("--disable-renderer-backgrounding")
+        options.add_argument("--force-color-profile=srgb")
+        options.add_argument("--metrics-recording-only")
+        options.add_argument("--mute-audio")
+
+        # Renderer timeout prevention
+        options.add_argument("--disable-hang-monitor")
+        options.add_argument("--disable-prompt-on-repost")
+        options.add_argument("--disable-sync")
+
+        # Let Chrome pick a free remote-debugging port; required for Canary stability
+        options.add_argument("--remote-debugging-port=0")
+
+        # Auto-detect Chrome/Canary if not provided
+        if not self._binary_location or not self._version_main:
+            detected_path, detected_version = detect_chrome_path_and_version()
+            if not self._binary_location:
+                self._binary_location = detected_path
+                options.binary_location = self._binary_location
+            if not self._version_main:
+                self._version_main = detected_version
+
+        self._driver = uc.Chrome(
+            options=options,
+            version_main=self._version_main,
+            headless=self._headless,
+            browser_executable_path=self._binary_location,
+            use_subprocess=True,  # Keeps chromedriver process independent; more stable with Canary
+        )
+
+        # Give Chrome more time to stabilize
+        time.sleep(self._wait_time * 3)
+
+        # Set longer timeouts to prevent hanging
+        self._driver.set_page_load_timeout(60)  # Increased from 30 to 60
+        self._driver.set_script_timeout(60)  # Add script timeout
+
+        # Maximize window for better stability
+        try:
+            self._driver.maximize_window()
+        except Exception:
+            pass
+
+    def wait_for_element(
+        self, locator: Tuple[str, str], timeout: Optional[int] = None
+    ) -> None:
+        wait_timeout = timeout or self._timeout
+        WebDriverWait(self._driver, wait_timeout).until(
+            EC.presence_of_element_located(locator)
+        )
+
+    def find_elements_by_locator(self, locator: Tuple[str, str]) -> List:
+        """Find all elements matching a raw Selenium ``(By, value)`` locator tuple."""
+        return self._driver.find_elements(*locator)
+
+    def find_element_by_locator(self, locator: Tuple[str, str]):
+        """Find a single element matching a raw Selenium ``(By, value)`` locator tuple.
+        Raises ``NoSuchElementException`` when no match is found."""
+        return self._driver.find_element(*locator)
+
+    def execute_script(self, script: str, *args):
+        """Execute arbitrary JavaScript in the current browser context."""
+        return self._driver.execute_script(script, *args)
+
+    def dismiss_overlays(self) -> bool:
+        """
+        Attempt to automatically detect and dismiss a visible popup or overlay.
+
+        Uses JavaScript to scan the DOM for the most likely dismiss button using
+        three passes in priority order:
+
+        1. **Known consent-platform selectors** — OneTrust, Cookiebot, Cookie
+           Consent, and similar SDKs have predictable element IDs/classes.
+        2. **Dialog roles** — Any ``role="dialog"`` or ``role="alertdialog"``
+           container that is visible on screen; inside it, the first button
+           whose text contains a common dismiss keyword (accept, agree, close,
+           OK, etc.) is clicked.
+        3. **Full-page button scan** — All ``<button>`` and ``[role="button"]``
+           elements are checked for exact-match dismiss phrases such as
+           ``"accept all"`` or ``"kabul et"`` (Turkish).
+
+        Returns ``True`` when a button was found and clicked, ``False`` when
+        nothing matched (page has no detectable overlay).
+        """
+        _JS = """
+        // --- Pass 1: known consent-platform element selectors ---
+        var knownSelectors = [
+            '#onetrust-accept-btn-handler',
+            '#accept-recommended-btn-handler',
+            '.onetrust-accept-btn-handler',
+            '#CybotCookiebotDialogBodyLevelButtonLevelOptinAllowAll',
+            '#CybotCookiebotDialogBodyButtonAccept',
+            '[data-cookiebanner="accept_button"]',
+            '.cc-btn.cc-allow',
+            '.cc-accept-all',
+            '[aria-label="Accept cookies"]',
+            '[aria-label="Accept all cookies"]',
+            '[data-testid="cookie-accept"]',
+            '[data-testid="accept-all-cookies"]',
+            'button[id*="accept"][id*="cookie"]',
+            'button[class*="accept"][class*="cookie"]',
+            'button[id*="consent"][id*="accept"]',
+        ];
+        for (var i = 0; i < knownSelectors.length; i++) {
+            try {
+                var el = document.querySelector(knownSelectors[i]);
+                if (el && el.offsetParent !== null && el.getBoundingClientRect().width > 0) {
+                    return el;
+                }
+            } catch(e) {}
+        }
+
+        // --- Pass 2: visible dialog containers with dismiss-like button text ---
+        var dismissKeywords = ['accept', 'agree', 'allow', 'ok', 'close', 'got it',
+                               'continue', 'confirm', 'acknowledge',
+                               'kabul', 'tamam', 'kapat', 'anladim', 'anladım'];
+        var dialogs = document.querySelectorAll(
+            '[role="dialog"], [role="alertdialog"], '
+            + '[class*="cookie"], [class*="consent"], [class*="gdpr"], '
+            + '[class*="modal"], [class*="overlay"], [class*="popup"], '
+            + '[id*="cookie"], [id*="consent"], [id*="gdpr"]'
+        );
+        for (var d = 0; d < dialogs.length; d++) {
+            var container = dialogs[d];
+            if (container.offsetParent === null) continue;
+            var rect = container.getBoundingClientRect();
+            if (rect.width === 0 || rect.height === 0) continue;
+            var btns = container.querySelectorAll(
+                'button, a[role="button"], [type="button"], [type="submit"]'
+            );
+            for (var b = 0; b < btns.length; b++) {
+                var btn = btns[b];
+                if (btn.offsetParent === null) continue;
+                var txt = (btn.innerText || btn.textContent || '').trim().toLowerCase();
+                for (var k = 0; k < dismissKeywords.length; k++) {
+                    if (txt.indexOf(dismissKeywords[k]) !== -1) return btn;
+                }
+            }
+        }
+
+        // --- Pass 3: full-page scan for exact dismiss phrases ---
+        var exactPhrases = [
+            'accept all', 'accept all cookies', 'allow all', 'allow all cookies',
+            'i agree', 'agree to all', 'i accept', 'accept & close',
+            'kabul et', 'tümünü kabul et', 'hepsini kabul et'
+        ];
+        var allBtns = document.querySelectorAll('button, [role="button"]');
+        for (var i = 0; i < allBtns.length; i++) {
+            var btn = allBtns[i];
+            if (btn.offsetParent === null) continue;
+            var r = btn.getBoundingClientRect();
+            if (r.width === 0 || r.height === 0) continue;
+            var txt = (btn.innerText || btn.textContent || '').trim().toLowerCase();
+            for (var p = 0; p < exactPhrases.length; p++) {
+                if (txt === exactPhrases[p] || txt.indexOf(exactPhrases[p]) !== -1) {
+                    return btn;
+                }
+            }
+        }
+
+        return null;
+        """
+        try:
+            el = self._driver.execute_script(_JS)
+            if el is not None:
+                el.click()
+                time.sleep(0.8)
+                return True
+        except Exception:
+            pass
+        return False
+
+    def save_screenshot(self, path: str) -> None:
+        """Save a PNG screenshot of the current viewport to *path*."""
+        self._driver.save_screenshot(path)
+
+    def get_window_size(self) -> dict:
+        """Return the current window size as ``{"width": int, "height": int}``."""
+        return self._driver.get_window_size()
+
+    def set_window_size(self, width: int, height: int) -> None:
+        """Resize the browser window."""
+        self._driver.set_window_size(width, height)
+
+    def _ensure_window(self) -> None:
+        """Recover from a closed window (common with Chrome Canary nightly builds).
+
+        1. If at least one handle exists, switch to the last one and return.
+        2. Otherwise, use CDP to open a fresh blank target and switch to it.
+        """
+        try:
+            handles = self._driver.window_handles
+            if handles:
+                self._driver.switch_to.window(handles[-1])
+                return
+        except Exception:
+            pass
+
+        # No open windows — create one via CDP
+        try:
+            self._driver.execute_cdp_cmd("Target.createTarget", {"url": ""})
+            time.sleep(1.0)
+            handles = self._driver.window_handles
+            if handles:
+                self._driver.switch_to.window(handles[-1])
+        except Exception:
+            pass  # Will surface as the original error on the next line
+
+    def _store_current_url(self) -> None:
+        try:
+            self._stored_url = self._driver.current_url
+        except Exception:
+            pass
+
+    def _get_stored_url(self) -> Optional[str]:
+        return self._stored_url
+
+    def _refresh_and_restore(self) -> None:
+        self._driver.refresh()
+        time.sleep(self._wait_time * 2)
+
+    def _reset_and_restore(self, url: Optional[str]) -> None:
+        self.close()
+        time.sleep(self._wait_time * 2)
+        self._initialize_driver()
+        if url:
+            self._driver.get(url)
+            time.sleep(self._wait_time)
+
+
+def resolve_client(
+    driver: Optional[SeleniumClient],
+    headless: bool,
+    timeout: int,
+) -> Tuple[SeleniumClient, bool]:
+    """
+    Return ``(client, owned)`` where *owned* is True when this call created the
+    client and therefore is responsible for closing it.
+    """
+    if driver is not None:
+        return driver, False
+    return SeleniumClient(headless=headless, timeout=timeout), True
