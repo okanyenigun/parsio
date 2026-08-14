@@ -58,6 +58,126 @@ def close_client(driver: SeleniumClient) -> None:
     driver.close()
 
 
+def navigate_to_page(
+    url: str,
+    wait_for: Optional[Locator] = None,
+    headless: bool = True,
+    timeout: int = 15,
+    driver: Optional[SeleniumClient] = None,
+) -> None:
+    """
+    Open a page in the browser and optionally wait for an element to appear.
+
+    This is a simple navigation function useful for warming up sessions,
+    triggering analytics, or preparing the browser state before subsequent
+    operations::
+
+        # Simple navigation
+        navigate_to_page("https://example.com")
+
+        # Navigate and wait for content to load
+        navigate_to_page(
+            "https://example.com",
+            wait_for=("css", "#main-content")
+        )
+
+        # With reusable client
+        client = create_client(headless=False)
+        try:
+            navigate_to_page("https://example.com/page1", driver=client)
+            navigate_to_page("https://example.com/page2", driver=client)
+        finally:
+            close_client(client)
+
+    :param url: URL to navigate to.
+    :param wait_for: Optional ``(strategy, value)`` locator to wait for after
+        the page loads. Use this to ensure the page is fully rendered before
+        returning.
+    :param headless: Whether to run the browser in headless mode.
+    :param timeout: Maximum seconds to wait for page load and optional element.
+    :param driver: Optional existing :class:`SeleniumClient`. When provided the
+        browser is not closed after the call.
+    """
+    client, owned = resolve_client(driver, headless, timeout)
+    try:
+        client.go_to(url)
+        if wait_for:
+            client.wait_for_element(to_selenium(wait_for), timeout)
+    finally:
+        if owned:
+            client.close()
+
+
+def click_page_element(
+    url: str,
+    element_locator: Locator,
+    wait_for: Optional[Locator] = None,
+    wait_after_click: float = 0.5,
+    headless: bool = True,
+    timeout: int = 15,
+    driver: Optional[SeleniumClient] = None,
+) -> bool:
+    """
+    Open a page, click a specified element (like a cookie accept button or
+    any other clickable element), wait briefly, and close the browser.
+
+    This is useful for dismissing cookie banners, accepting terms, clicking
+    through modals, or performing any single-click interaction::
+
+        # Accept cookies
+        click_page_element(
+            "https://example.com",
+            element_locator=("css", "button#accept-cookies")
+        )
+
+        # Click a button by ID
+        click_page_element(
+            "https://example.com",
+            element_locator=("id", "agree-button"),
+            wait_after_click=1.0
+        )
+
+        # Click using various locator strategies
+        click_page_element(url, ("class", "dismiss-banner"))
+        click_page_element(url, ("xpath", "//button[contains(text(), 'Accept')]"))
+        click_page_element(url, ("link_text", "Continue"))
+
+    :param element_locator: ``(strategy, value)`` locator for the element to click.
+        Supports all standard strategies: ``"css"``, ``"id"``, ``"class"``,
+        ``"xpath"``, ``"tag"``, ``"link_text"``, ``"partial_link_text"``, etc.
+    :param wait_for: Optional ``(strategy, value)`` locator to wait for before
+        attempting the click. Use this if the page needs time to load before
+        the clickable element appears.
+    :param wait_after_click: Seconds to pause after clicking the element
+        (default ``0.5``). Increase this if the page needs time to process
+        the click action.
+    :param driver: Optional existing :class:`SeleniumClient`. When provided the
+        browser is not closed after the call.
+    :return: ``True`` if the element was found and clicked successfully,
+        ``False`` if the element was not found or could not be clicked.
+    """
+    client, owned = resolve_client(driver, headless, timeout)
+    try:
+        client.go_to(url)
+        if wait_for:
+            client.wait_for_element(to_selenium(wait_for), timeout)
+
+        try:
+            element = client.find_element_by_locator(to_selenium(element_locator))
+            element.click()
+            time.sleep(wait_after_click)
+            return True
+        except (
+            NoSuchElementException,
+            ElementClickInterceptedException,
+            ElementNotInteractableException,
+        ):
+            return False
+    finally:
+        if owned:
+            client.close()
+
+
 def scrape_page_text(
     url: str,
     wait_for: Optional[Locator] = None,
