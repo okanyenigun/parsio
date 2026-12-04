@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `HTMLFetcher` no longer advertises brotli support when no brotli decoder is
   installed. Servers that honoured the header caused `fetch()` to silently return
   compressed binary data instead of HTML.
+- `HTMLFetcher` no longer decodes UTF-8 pages as Latin-1 when the `Content-Type`
+  header has no charset. The byte order mark and the charset declared in the
+  document are now honoured; if nothing is declared, UTF-8 is tried first and
+  Windows-1252 is the fallback.
+- `HTMLFetcher.fetch()` no longer raises `RuntimeError` for XHTML responses
+  without a charset, or `LookupError` for unrecognised charset names.
 
 ## [0.0.2] - 2026-08-14
 

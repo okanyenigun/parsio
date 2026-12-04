@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from email.message import Message
 from typing import Optional
 from urllib.parse import urlparse
 
 import requests
+from bs4.dammit import EncodingDetector
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
@@ -84,7 +86,9 @@ class HTMLFetcher:
         :param verify_ssl: Verify TLS certificates. Keep True in production.
         :param allow_redirects: Follow HTTP redirects.
         :param max_redirects: Maximum redirect hops before raising FetchError.
-        :param encoding: Force a character encoding; auto-detected when None.
+        :param encoding: Force a character encoding. When None, it is taken from
+            the byte order mark, the Content-Type charset or the document's own
+            declaration; failing those, UTF-8 is tried and then Windows-1252.
         """
         self.timeout = timeout
         self.max_retries = max_retries
@@ -261,5 +265,31 @@ class HTMLFetcher:
     def _decode(self, raw_bytes: bytes, response: requests.Response) -> str:
         if self.encoding:
             return raw_bytes.decode(self.encoding, errors="replace")
-        detected = response.encoding or response.apparent_encoding or "utf-8"
-        return raw_bytes.decode(detected, errors="replace")
+
+        # In order of authority: byte order mark, charset in the Content-Type
+        # header, charset declared inside the document. response.encoding is not
+        # used because requests reports ISO-8859-1 for any text/* type that has
+        # no charset.
+        body, bom_encoding = EncodingDetector.strip_byte_order_mark(raw_bytes)
+        declared = (
+            bom_encoding,
+            self._header_charset(response),
+            EncodingDetector.find_declared_encoding(body, is_html=True),
+        )
+        for encoding in filter(None, declared):
+            try:
+                return body.decode(encoding, errors="replace")
+            except (LookupError, ValueError):
+                continue  # unknown or non-text codec name
+
+        # Nothing usable is declared. Statistical detection often misreads short
+        # Western European pages, so try UTF-8 and then the common browser default.
+        try:
+            return body.decode("utf-8")
+        except UnicodeDecodeError:
+            return body.decode("cp1252", errors="replace")
+
+    def _header_charset(self, response: requests.Response) -> Optional[str]:
+        message = Message()
+        message["Content-Type"] = response.headers.get("Content-Type", "")
+        return message.get_content_charset()
