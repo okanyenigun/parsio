@@ -1,3 +1,4 @@
+from .client import NavigationError
 from .use_cases import (
     create_client,
     close_client,
@@ -11,6 +12,7 @@ from .use_cases import (
 )
 
 __all__ = [
+    "NavigationError",
     "create_client",
     "close_client",
     "scrape_page_text",

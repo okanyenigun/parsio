@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `SeleniumClient.wait_until`, `find_element_when_present` and
   `find_elements_when_present` for explicit waits.
+- `NavigationError`, `SeleniumClient.last_status`, and a `raise_on_http_error`
+  option on `SeleniumClient` and `create_client`.
 
 ### Changed
 
@@ -24,6 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `submit_form` returns `None` instead of `True` when no
   `success_locator` is given, because success is not verified. Code that treats
   the result as a boolean should pass a `success_locator`.
+- **Breaking:** `SeleniumClient.go_to`, and so every browser use case, raises
+  `NavigationError` on HTTP 4xx/5xx responses and browser error pages. Pass a
+  client created with `raise_on_http_error=False` to keep working with HTTP
+  error pages. Network failures raise `NavigationError`, a subclass of
+  `WebDriverException`.
 
 ### Fixed
 
@@ -44,6 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `scrape_paginated_listing` no longer stops after the first page when
   pagination re-renders results without changing the URL, or collects a page
   twice when the URL changes before the content does.
+- Browser navigation no longer returns the content of 404, certificate error or
+  redirect loop pages as if it had succeeded.
 
 ## [0.0.2] - 2026-08-14
 

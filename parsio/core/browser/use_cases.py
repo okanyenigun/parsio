@@ -25,6 +25,7 @@ def create_client(
     headless: bool = True,
     timeout: int = 30,
     wait_time: int = 1,
+    raise_on_http_error: bool = True,
 ) -> SeleniumClient:
     """
     Create and return a :class:`SeleniumClient` for reuse across multiple use cases.
@@ -32,6 +33,12 @@ def create_client(
     ``wait_time`` is the base delay in seconds applied after navigation.  Use
     cases wait up to ``wait_time * 10`` seconds for elements they expect to
     appear; optional fields and end-of-list controls are looked up immediately.
+
+    Use cases raise :class:`~parsio.core.browser.client.NavigationError` when a
+    page cannot be loaded.  Set ``raise_on_http_error=False`` to work with 4xx/5xx
+    pages instead, for example bot checks that answer 403 or 503 and then reload;
+    the status is available as ``client.last_status``.  Network failures raise
+    regardless.
 
     When you pass this client as ``driver`` to any use case function, that function
     will not open or close the browser — lifecycle management stays with you::
@@ -44,7 +51,12 @@ def create_client(
         finally:
             client.close()
     """
-    return SeleniumClient(headless=headless, timeout=timeout, wait_time=wait_time)
+    return SeleniumClient(
+        headless=headless,
+        timeout=timeout,
+        wait_time=wait_time,
+        raise_on_http_error=raise_on_http_error,
+    )
 
 
 def close_client(driver: SeleniumClient) -> None:

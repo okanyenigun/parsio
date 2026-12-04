@@ -1,8 +1,10 @@
+import re
 import time
 import undetected_chromedriver as uc
 from selenium.common.exceptions import (
     StaleElementReferenceException,
     TimeoutException,
+    WebDriverException,
 )
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
@@ -10,6 +12,22 @@ from selenium.webdriver.support import expected_conditions as EC
 from typing import Any, Callable, Optional, List, Tuple
 from .decorators import retry_browser
 from .utils import detect_chrome_path_and_version
+
+
+class NavigationError(WebDriverException):
+    """
+    Raised when a page cannot be loaded: an HTTP 4xx/5xx response, or a network,
+    TLS or redirect failure.
+
+    :ivar url: The requested URL.
+    :ivar status: HTTP status code, or ``None`` when there was no HTTP error
+        response.
+    """
+
+    def __init__(self, url: str, reason: str, status: Optional[int] = None):
+        super().__init__(f"{reason} while loading {url!r}")
+        self.url = url
+        self.status = status
 
 
 class SeleniumClient:
@@ -21,7 +39,10 @@ class SeleniumClient:
         timeout: int = 30,
         binary_location: Optional[str] = None,
         version_main: Optional[int] = None,
+        raise_on_http_error: bool = True,
     ):
+        self._raise_on_http_error = raise_on_http_error
+        self._last_status: Optional[int] = None
         self._binary_location = binary_location
         self._version_main = version_main
         self._headless = headless
@@ -51,6 +72,12 @@ class SeleniumClient:
     @property
     def current_url(self) -> str:
         return self._driver.current_url
+
+    @property
+    def last_status(self) -> Optional[int]:
+        """HTTP status of the page loaded by the last :meth:`go_to`, or ``None``
+        if the browser did not report one."""
+        return self._last_status
 
     ######## Public API ########
 
@@ -99,16 +126,41 @@ class SeleniumClient:
         self._initialize_driver()
         return
 
-    @retry_browser(max_retries=3, enable_progressive=True)
     def go_to(
         self,
         url: str,
         wait_element: Optional[str] = None,
         wait_by: Optional[str] = None,
     ) -> None:
+        """
+        Navigate to *url* and optionally wait for an element.
+
+        :raises NavigationError: The page could not be loaded, or the server
+            answered with a 4xx/5xx status and ``raise_on_http_error`` is set.
+        """
+        try:
+            error = self._load(url, wait_element, wait_by)
+        except WebDriverException as exc:
+            network_error = re.search(r"net::ERR_\w+", exc.msg or "")
+            if network_error:
+                raise NavigationError(url, network_error.group()) from exc
+            raise
+        if error:
+            raise error
+
+    @retry_browser(max_retries=3, enable_progressive=True)
+    def _load(
+        self, url: str, wait_element: Optional[str], wait_by: Optional[str]
+    ) -> Optional[NavigationError]:
         self._ensure_window()
+        self._last_status = None
         self._driver.get(url)
         time.sleep(self._wait_time)
+
+        # Returned rather than raised, so that an error page is not retried.
+        error = self._check_navigation(url)
+        if error:
+            return error
 
         if wait_element and wait_by:
             locator = self._by_mapping.get(wait_by.lower())
@@ -117,7 +169,7 @@ class SeleniumClient:
             WebDriverWait(self._driver, self._wait_time * 10).until(
                 EC.presence_of_element_located((locator, wait_element))
             )
-        return
+        return None
 
     def find_element(self, by: str, value: str) -> Optional[object]:
         locator = self._by_mapping.get(by.lower())
@@ -454,6 +506,28 @@ class SeleniumClient:
     def set_window_size(self, width: int, height: int) -> None:
         """Resize the browser window."""
         self._driver.set_window_size(width, height)
+
+    def _check_navigation(self, url: str) -> Optional[NavigationError]:
+        """Record the status of the current document and return the error it
+        represents, if any."""
+        try:
+            document_url, status = self._driver.execute_script(
+                "const e = performance.getEntriesByType('navigation')[0];"
+                " return [document.URL, (e && e.responseStatus) || 0];"
+            )
+        except WebDriverException:
+            return None  # e.g. an alert is open; the outcome cannot be determined
+
+        self._last_status = status or None
+        # Chrome renders its own page for failures instead of raising.
+        is_browser_error_page = document_url.startswith("chrome-error://")
+
+        if status >= 400:
+            if self._raise_on_http_error:
+                return NavigationError(url, f"HTTP {status}", status)
+        elif is_browser_error_page:
+            return NavigationError(url, "Browser error page")
+        return None
 
     def _ensure_window(self) -> None:
         """Recover from a closed window (common with Chrome Canary nightly builds).
