@@ -1,4 +1,3 @@
-import re
 import time
 import undetected_chromedriver as uc
 from selenium.common.exceptions import (
@@ -10,7 +9,7 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from typing import Any, Callable, Optional, List, Tuple
-from .decorators import retry_browser
+from .decorators import network_error_code, retry_browser
 from .utils import detect_chrome_path_and_version
 
 
@@ -137,21 +136,31 @@ class SeleniumClient:
 
         :raises NavigationError: The page could not be loaded, or the server
             answered with a 4xx/5xx status and ``raise_on_http_error`` is set.
+        :raises ValueError: *wait_by* is not a supported strategy.
         """
+        wait_locator: Optional[Tuple[str, str]] = None
+        if wait_element and wait_by:
+            strategy = self._by_mapping.get(wait_by.lower())
+            if not strategy:
+                raise ValueError(f"Unsupported wait_by value: {wait_by}")
+            wait_locator = (strategy, wait_element)
+
         try:
-            error = self._load(url, wait_element, wait_by)
+            error = self._load(url, wait_locator)
         except WebDriverException as exc:
-            network_error = re.search(r"net::ERR_\w+", exc.msg or "")
-            if network_error:
-                raise NavigationError(url, network_error.group()) from exc
+            code = network_error_code(exc)
+            if code:
+                raise NavigationError(url, code) from exc
             raise
         if error:
             raise error
 
     @retry_browser(max_retries=3, enable_progressive=True)
     def _load(
-        self, url: str, wait_element: Optional[str], wait_by: Optional[str]
+        self, url: str, wait_locator: Optional[Tuple[str, str]]
     ) -> Optional[NavigationError]:
+        if self._driver is None:
+            self._initialize_driver()  # closed, or an earlier restart failed
         self._ensure_window()
         self._last_status = None
         self._driver.get(url)
@@ -162,12 +171,9 @@ class SeleniumClient:
         if error:
             return error
 
-        if wait_element and wait_by:
-            locator = self._by_mapping.get(wait_by.lower())
-            if not locator:
-                raise ValueError(f"Unsupported wait_by value: {wait_by}")
+        if wait_locator:
             WebDriverWait(self._driver, self._wait_time * 10).until(
-                EC.presence_of_element_located((locator, wait_element))
+                EC.presence_of_element_located(wait_locator)
             )
         return None
 
@@ -571,8 +577,11 @@ class SeleniumClient:
         time.sleep(self._wait_time * 2)
         self._initialize_driver()
         if url:
-            self._driver.get(url)
-            time.sleep(self._wait_time)
+            try:
+                self._driver.get(url)
+                time.sleep(self._wait_time)
+            except WebDriverException:
+                pass  # The retried call navigates itself; a dead URL must not stop it
 
 
 def resolve_client(

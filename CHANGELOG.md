@@ -53,6 +53,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   twice when the URL changes before the content does.
 - `extract_metadata()` now returns the canonical URL; `canonical` was always
   `None`.
+- `SeleniumClient.go_to` no longer retries bad arguments (unsupported `wait_by`,
+  invalid selector or URL) or unknown hosts. Other network errors are retried
+  without refreshing or restarting the browser.
+- `SeleniumClient.go_to` now completes the call that triggered a browser restart;
+  retries after the restart were skipped if the previously loaded URL failed.
 - Browser navigation no longer returns the content of 404, certificate error or
   redirect loop pages as if it had succeeded.
 
