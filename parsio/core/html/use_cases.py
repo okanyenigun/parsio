@@ -2,7 +2,7 @@ import re
 from typing import Any, Dict, List, Optional
 from urllib.parse import urljoin, urlparse
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Comment, Tag
 
 # Tags that contribute no visible content and should be stripped before text extraction.
 _NON_CONTENT_TAGS = [
@@ -443,18 +443,36 @@ def extract_structured_blocks(
     return results
 
 
-def extract_form_fields(html: str) -> List[Dict[str, Optional[str]]]:
+def _option_entry(option: Tag) -> Dict[str, str]:
+    """Value and label of an ``<option>``, following browser defaults."""
+    # Only direct text: with unclosed tags, later options are parsed as children.
+    text = " ".join(
+        "".join(
+            node
+            for node in option.find_all(string=True, recursive=False)
+            if not isinstance(node, Comment)
+        ).split()
+    )
+    return {
+        "value": option.get("value", text),
+        "label": option.get("label") or text,
+    }
+
+
+def extract_form_fields(html: str) -> List[Dict[str, Any]]:
     """
     Extract all form input fields and their attributes.
 
     :param html: Raw HTML string.
     :return: List of dictionaries describing form fields (name, type, value, etc.).
+        ``<select>`` entries also have ``options``, a list of
+        ``{"value": ..., "label": ...}`` dictionaries.
     """
     if not _guard_html(html):
         return []
 
     soup = _parse(html)
-    fields: List[Dict[str, Optional[str]]] = []
+    fields: List[Dict[str, Any]] = []
 
     for el in soup.find_all(["input", "textarea", "select", "button"]):
         tag_name = el.name
@@ -462,10 +480,14 @@ def extract_form_fields(html: str) -> List[Dict[str, Optional[str]]]:
         # Derive a meaningful type string for each element kind.
         if tag_name == "input":
             field_type = (el.get("type") or "text").lower().strip()
+        elif tag_name == "button":
+            field_type = (el.get("type") or "").lower().strip()
+            if field_type not in ("button", "reset"):
+                field_type = "submit"  # the default, also for invalid values
         else:
             field_type = tag_name
 
-        field: Dict[str, Optional[str]] = {
+        field: Dict[str, Any] = {
             "tag": tag_name,
             "type": field_type,
             "name": el.get("name") or None,
@@ -481,11 +503,7 @@ def extract_form_fields(html: str) -> List[Dict[str, Optional[str]]]:
             field["value"] = el.get_text(strip=True) or None
 
         if tag_name == "select":
-            options = [
-                (opt.get("value") or opt.get_text(strip=True))
-                for opt in el.find_all("option")
-            ]
-            field["options"] = ", ".join(str(o) for o in options) if options else None
+            field["options"] = [_option_entry(opt) for opt in el.find_all("option")]
 
         fields.append(field)
 

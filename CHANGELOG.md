@@ -36,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `download_images` returns one result per input URL, in order.
   Inputs it cannot download, such as relative or `data:` URLs, are now reported
   with `success=False` instead of being left out.
+- **Breaking:** `extract_form_fields` returns `options` of a `<select>` as a list
+  of `{"value", "label"}` dictionaries (empty if there are none) instead of a
+  comma-separated string of values.
 - **Breaking:** `SeleniumClient.go_to`, and so every browser use case, raises
   `NavigationError` on HTTP 4xx/5xx responses and browser error pages. Pass a
   client created with `raise_on_http_error=False` to keep working with HTTP
@@ -68,6 +71,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   beside `chrome.exe`. The previous path contained a literal `%USERNAME%`.
 - `("class", "a b")` locators match elements having both classes instead of
   raising `InvalidSelectorException`.
+- `extract_form_fields` reports `<button>` types as `submit`, `button` or
+  `reset` instead of always `button`.
 - `extract_metadata()` now returns the canonical URL; `canonical` was always
   `None`.
 - `SeleniumClient.go_to` no longer retries bad arguments (unsupported `wait_by`,
