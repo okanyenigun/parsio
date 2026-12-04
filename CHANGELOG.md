@@ -1,0 +1,125 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.0.3] - 2026-12-04
+
+### Added
+
+- Support for Python 3.13 and 3.14.
+- `parsio.__version__`.
+- The HTML use cases accept a `url` keyword argument and fetch the page when
+  `html` is not given. Link extraction resolves relative links against it.
+- The HTML use cases accept the `HTMLFetcher` settings (`timeout`, `user_agent`,
+  `default_headers`, etc.) as keyword arguments, typed by `FetcherOptions`.
+- `HTMLFetcher.fetch_with_url`, which also returns the URL after redirects.
+- Everything exported by `parsio.core.html` and `parsio.core.browser` can also
+  be imported from `parsio.core`.
+- `SeleniumClient.wait_until`, `find_element_when_present` and
+  `find_elements_when_present` for explicit waits.
+- `NavigationError`, `SeleniumClient.last_status`, and a `raise_on_http_error`
+  option on `SeleniumClient` and `create_client`.
+- All browser use cases can be imported from `parsio.core.browser`.
+- `create_client` accepts `binary_location` and `version_main`.
+- `download_images` accepts a `base_url` for resolving relative image URLs.
+- Browser use cases and `SeleniumClient` methods accept the same locator
+  strategy names, including Selenium's (`css_selector`, `link_text`, etc.).
+- `parsio.core.html` exports the HTML use cases, `HTMLFetcher` and its
+  exceptions, `download_images` and `ImageDownloadResult`.
+
+### Changed
+
+- **Breaking:** `SeleniumClient.go_to` no longer sets a Selenium implicit wait,
+  so `find_element`, `find_elements` and their `*_by_locator` variants now return
+  immediately. Use the new methods or `wait_for_element` where waiting is needed.
+- `scrape_load_more_listing` waits up to `timeout` seconds for new items after
+  each click and stops when none appear.
+- `scrape_paginated_listing` waits up to `timeout` seconds for the next page
+  after each click, and stops early when the next-page control is disabled.
+- **Breaking:** `submit_form` returns `None` instead of `True` when no
+  `success_locator` is given, because success is not verified. Code that treats
+  the result as a boolean should pass a `success_locator`.
+- **Breaking:** `download_images` returns one result per input URL, in order.
+  Inputs it cannot download, such as relative or `data:` URLs, are now reported
+  with `success=False` instead of being left out.
+- **Breaking:** `extract_form_fields` returns `options` of a `<select>` as a list
+  of `{"value", "label"}` dictionaries (empty if there are none) instead of a
+  comma-separated string of values.
+- **Breaking:** the HTML use cases raise `ValueError` when neither `html` nor
+  `url` is given. Passing `None` as `html` used to return an empty result.
+- **Breaking:** `SeleniumClient.go_to`, and so every browser use case, raises
+  `NavigationError` on HTTP 4xx/5xx responses and browser error pages. Pass a
+  client created with `raise_on_http_error=False` to keep working with HTTP
+  error pages. Network failures raise `NavigationError`, a subclass of
+  `WebDriverException`.
+
+### Fixed
+
+- `parsio` can be imported on Python 3.12 and newer. `undetected-chromedriver`
+  needs `distutils`, which Python 3.12 removed, so `setuptools` is now installed
+  on those versions to provide it.
+- `HTMLFetcher` no longer advertises brotli support when no brotli decoder is
+  installed. Servers that honoured the header caused `fetch()` to silently return
+  compressed binary data instead of HTML.
+- `HTMLFetcher` no longer decodes UTF-8 pages as Latin-1 when the `Content-Type`
+  header has no charset. The byte order mark and the charset declared in the
+  document are now honoured; if nothing is declared, UTF-8 is tried first and
+  Windows-1252 is the fallback.
+- `HTMLFetcher.fetch()` no longer raises `RuntimeError` for XHTML responses
+  without a charset, or `LookupError` for unrecognised charset names.
+- Missing optional fields and end-of-list checks in browser use cases no longer
+  block for 10 seconds each, and `submit_form` no longer overruns its `timeout`
+  while waiting for `success_locator`.
+- `scrape_load_more_listing` no longer loses a slow-loading batch when the
+  button is removed while it loads.
+- `scrape_paginated_listing` no longer stops after the first page when
+  pagination re-renders results without changing the URL, or collects a page
+  twice when the URL changes before the content does.
+- Passing only `binary_location` to `SeleniumClient` now reads the version from
+  that executable and no longer requires a standard Chrome installation.
+- Chrome detection on Windows works: it looks for Chrome Canary and then regular
+  Chrome in the standard install folders, and reads the version from the files
+  beside `chrome.exe`. The previous path contained a literal `%USERNAME%`.
+- `("class", "a b")` locators match elements having both classes instead of
+  raising `InvalidSelectorException`.
+- `extract_form_fields` reports `<button>` types as `submit`, `button` or
+  `reset` instead of always `button`.
+- If `driver.quit()` fails, `SeleniumClient.close()` now kills the chromedriver
+  and browser of that client without needing `psutil`. The previous fallback
+  required the undeclared `psutil` package and, with it installed, could kill
+  the browsers of other clients.
+- `extract_metadata()` now returns the canonical URL; `canonical` was always
+  `None`.
+- `SeleniumClient.go_to` no longer retries bad arguments (unsupported `wait_by`,
+  invalid selector or URL) or unknown hosts. Other network errors are retried
+  without refreshing or restarting the browser.
+- `SeleniumClient.go_to` now completes the call that triggered a browser restart;
+  retries after the restart were skipped if the previously loaded URL failed.
+- Browser navigation no longer returns the content of 404, certificate error or
+  redirect loop pages as if it had succeeded.
+
+## [0.0.2] - 2026-08-14
+
+### Added
+
+- `navigate_to_page` browser use case to open a page and optionally wait for an
+  element.
+- `click_page_element` browser use case to open a page and click a single element.
+
+## [0.0.1] - 2026-04-14
+
+### Added
+
+- Static HTML tools: fetching (`HTMLFetcher`), downloading, and parsing use cases.
+- Selenium-based browser client, retry decorator, and browser use cases.
+- MIT license.
+
+[Unreleased]: https://github.com/okanyenigun/parsio/compare/v0.0.3...HEAD
+[0.0.3]: https://github.com/okanyenigun/parsio/compare/465ba46...v0.0.3
+[0.0.2]: https://github.com/okanyenigun/parsio/compare/664a667...465ba46
+[0.0.1]: https://github.com/okanyenigun/parsio/commit/664a667
