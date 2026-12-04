@@ -6,12 +6,13 @@ from selenium.common.exceptions import (
     ElementClickInterceptedException,
     ElementNotInteractableException,
 )
+from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import Select
 from typing import List, Optional, Dict, Any, Sequence, Tuple
 from .client import SeleniumClient, resolve_client
-from .utils import to_selenium, Locator
+from .utils import lookup_by, to_selenium, Locator
 from ..html.use_cases import (
     extract_attributes,
     extract_links,
@@ -176,8 +177,9 @@ def click_page_element(
         click_page_element(url, ("link_text", "Continue"))
 
     :param element_locator: ``(strategy, value)`` locator for the element to click.
-        Supports all standard strategies: ``"css"``, ``"id"``, ``"class"``,
-        ``"xpath"``, ``"tag"``, ``"link_text"``, ``"partial_link_text"``, etc.
+        Strategies: ``"css"``, ``"id"``, ``"class"``, ``"name"``, ``"xpath"``,
+        ``"tag"``, ``"link_text"``, ``"partial_link_text"``; see
+        :data:`~parsio.core.browser.utils.Locator` for the aliases.
     :param wait_for: Optional ``(strategy, value)`` locator to wait for before
         attempting the click. Use this if the page needs time to load before
         the clickable element appears.
@@ -298,7 +300,7 @@ def scrape_links_from_page(
             client.close()
 
     strategy, value = link_locator
-    if strategy.lower() == "css":
+    if lookup_by(strategy) == By.CSS_SELECTOR:
         links = extract_links_in_scope(html, value, base_url=url)
     else:
         links = extract_links(html, base_url=url)
@@ -347,12 +349,13 @@ def scrape_table_from_page(
             client.close()
 
     strategy, value = table_locator
-    if strategy.lower() == "css":
+    by = lookup_by(strategy)
+    if by == By.CSS_SELECTOR:
         css = value
-    elif strategy.lower() == "id":
+    elif by == By.ID:
         css = f"#{value}"
-    elif strategy.lower() == "class":
-        css = f".{value}"
+    elif by == By.CLASS_NAME:
+        css = "".join(f".{name}" for name in value.split())
     else:
         css = None
 

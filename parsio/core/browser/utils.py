@@ -2,7 +2,7 @@ import re
 import subprocess
 from sys import platform
 from selenium.webdriver.common.by import By
-from typing import Tuple, Dict
+from typing import Tuple, Dict, Optional
 
 
 def detect_chrome_path_and_version() -> Tuple[str, int]:
@@ -56,6 +56,9 @@ def detect_chrome_path_and_version() -> Tuple[str, int]:
 # Public locator type: (strategy, value) where strategy is a plain string.
 # Supported strategies: "css", "id", "xpath", "tag", "class", "name",
 #                       "link", "partial_link"
+# Selenium's names are accepted as aliases: "css_selector", "tag_name",
+# "class_name", "link_text", "partial_link_text". Spaces may replace the
+# underscores, so the ``selenium.webdriver.common.by.By`` constants work too.
 Locator = Tuple[str, str]
 
 _BY_MAP: Dict[str, str] = {
@@ -69,13 +72,43 @@ _BY_MAP: Dict[str, str] = {
     "partial_link": By.PARTIAL_LINK_TEXT,
 }
 
+_ALIASES: Dict[str, str] = {
+    "css_selector": "css",
+    "tag_name": "tag",
+    "class_name": "class",
+    "link_text": "link",
+    "partial_link_text": "partial_link",
+}
+
+
+def lookup_by(strategy: str) -> Optional[str]:
+    """Return the Selenium ``By`` value for a strategy name, or ``None``."""
+    key = strategy.lower().replace(" ", "_")
+    return _BY_MAP.get(_ALIASES.get(key, key))
+
+
+def _has_class(name: str) -> str:
+    """CSS selector for one class name, safe for characters such as ``:``."""
+    escaped = name.replace("\\", "\\\\").replace('"', '\\"')
+    return f'[class~="{escaped}"]'
+
 
 def to_selenium(locator: Locator) -> Tuple[str, str]:
-    """Convert a user-friendly ``(strategy, value)`` locator to a Selenium ``(By, value)`` tuple."""
+    """
+    Convert a user-friendly ``(strategy, value)`` locator to a Selenium
+    ``(By, value)`` tuple.  A ``"class"`` value holding several space-separated
+    names matches elements that have all of them.
+
+    :raises ValueError: The strategy is not supported.
+    """
     strategy, value = locator
-    by = _BY_MAP.get(strategy.lower())
+    by = lookup_by(strategy)
     if by is None:
         raise ValueError(
-            f"Unknown locator strategy {strategy!r}. Supported: {', '.join(_BY_MAP)}"
+            f"Unknown locator strategy {strategy!r}. Supported: "
+            f"{', '.join([*_BY_MAP, *_ALIASES])}"
         )
+    if by == By.CLASS_NAME and len(value.split()) > 1:
+        # Selenium rejects compound class names.
+        return By.CSS_SELECTOR, "".join(_has_class(name) for name in value.split())
     return by, value

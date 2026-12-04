@@ -10,7 +10,7 @@ from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from typing import Any, Callable, Optional, List, Tuple
 from .decorators import network_error_code, retry_browser
-from .utils import detect_chrome_path_and_version
+from .utils import detect_chrome_path_and_version, to_selenium
 
 
 class NavigationError(WebDriverException):
@@ -52,17 +52,6 @@ class SeleniumClient:
             self._initialize_driver()
         else:
             self._driver = driver
-
-        self._by_mapping = {
-            "id": By.ID,
-            "name": By.NAME,
-            "class": By.CLASS_NAME,
-            "tag": By.TAG_NAME,
-            "link": By.LINK_TEXT,
-            "partial_link": By.PARTIAL_LINK_TEXT,
-            "css_selector": By.CSS_SELECTOR,
-            "xpath": By.XPATH,
-        }
 
     @property
     def page_source(self) -> str:
@@ -134,16 +123,16 @@ class SeleniumClient:
         """
         Navigate to *url* and optionally wait for an element.
 
+        :param wait_element: Value of the element to wait for.
+        :param wait_by: Locator strategy for *wait_element*, see
+            :data:`~parsio.core.browser.utils.Locator`.
         :raises NavigationError: The page could not be loaded, or the server
             answered with a 4xx/5xx status and ``raise_on_http_error`` is set.
         :raises ValueError: *wait_by* is not a supported strategy.
         """
         wait_locator: Optional[Tuple[str, str]] = None
         if wait_element and wait_by:
-            strategy = self._by_mapping.get(wait_by.lower())
-            if not strategy:
-                raise ValueError(f"Unsupported wait_by value: {wait_by}")
-            wait_locator = (strategy, wait_element)
+            wait_locator = to_selenium((wait_by, wait_element))
 
         try:
             error = self._load(url, wait_locator)
@@ -178,16 +167,10 @@ class SeleniumClient:
         return None
 
     def find_element(self, by: str, value: str) -> Optional[object]:
-        locator = self._by_mapping.get(by.lower())
-        if not locator:
-            raise ValueError(f"Unsupported by value: {by}")
-        return self._driver.find_element(locator, value)
+        return self._driver.find_element(*to_selenium((by, value)))
 
     def find_elements(self, by: str, value: str) -> List[object]:
-        locator = self._by_mapping.get(by.lower())
-        if not locator:
-            raise ValueError(f"Unsupported by value: {by}")
-        return self._driver.find_elements(locator, value)
+        return self._driver.find_elements(*to_selenium((by, value)))
 
     def scroll_to_bottom(self) -> bool:
         """
@@ -228,12 +211,8 @@ class SeleniumClient:
         return new_y > prev_y
 
     def click(self, wait_element: str, wait_by: str) -> None:
-        locator = self._by_mapping.get(wait_by.lower())
-        if not locator:
-            raise ValueError(f"Unsupported by value: {wait_by}")
-
         element = WebDriverWait(self._driver, self._timeout).until(
-            EC.element_to_be_clickable((locator, wait_element))
+            EC.element_to_be_clickable(to_selenium((wait_by, wait_element)))
         )
         element.click()
         time.sleep(self._wait_time)
