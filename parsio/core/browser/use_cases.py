@@ -7,8 +7,9 @@ from selenium.common.exceptions import (
     ElementNotInteractableException,
 )
 from selenium.webdriver.common.keys import Keys
+from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import Select
-from typing import List, Optional, Dict, Any, Sequence
+from typing import List, Optional, Dict, Any, Sequence, Tuple
 from .client import SeleniumClient, resolve_client
 from .utils import to_selenium, Locator
 from ..html.use_cases import (
@@ -1027,6 +1028,77 @@ def search_site_and_extract_results(
             client.close()
 
 
+def _item_texts(client: SeleniumClient, elements: List[Any]) -> List[str]:
+    """Visible text of each element, read in a single browser round-trip."""
+    return client.execute_script(
+        "return arguments[0].map(e => e.getClientRects().length"
+        " ? (e.innerText || e.textContent || '').trim() : '');",
+        elements,
+    )
+
+
+def _find_enabled_control(client: SeleniumClient, locator: Locator) -> Any:
+    """Return the first match for *locator* unless it is marked as disabled,
+    either itself or through its parent, in which case return ``None``."""
+    element = client.find_element_by_locator(to_selenium(locator))
+    marked_disabled = client.execute_script(
+        "return [arguments[0], arguments[0].parentElement].some(n => n &&"
+        " (n.getAttribute('aria-disabled') === 'true'"
+        " || n.classList.contains('disabled')));",
+        element,
+    )
+    return element if element.is_enabled() and not marked_disabled else None
+
+
+def _click_next_page(
+    client: SeleniumClient, item_locator: Locator, next_page_locator: Locator
+) -> Optional[Tuple[str, List[Any], List[str]]]:
+    """Click the next-page control and return the URL, items and item texts as
+    they were just before the click, or ``None`` if the control is disabled."""
+    control = _find_enabled_control(client, next_page_locator)
+    if control is None:
+        return None
+    items = client.find_elements_by_locator(to_selenium(item_locator))
+    before = (client.current_url, items, _item_texts(client, items))
+    control.click()
+    return before
+
+
+def _wait_for_new_page(
+    client: SeleniumClient,
+    item_locator: Locator,
+    previous_url: str,
+    previous_items: List[Any],
+    previous_texts: List[str],
+    timeout: float,
+) -> bool:
+    """
+    Wait until the listing shows a different page that has stopped changing
+    between two polls.  A page is different when the item texts differ, or when
+    the URL changed and the old items were replaced.  Returns ``False`` if that
+    does not happen within *timeout* seconds.
+    """
+    last_texts: Optional[List[str]] = None
+
+    def settled() -> bool:
+        nonlocal last_texts
+        items = client.find_elements_by_locator(to_selenium(item_locator))
+        texts = _item_texts(client, items)
+        stable, last_texts = texts == last_texts, texts
+        if not stable or not items:
+            return False
+        if any(previous_texts) and not any(texts):
+            return False  # blank placeholders shown while loading
+        if texts != previous_texts:
+            return True
+        # Identical text can still be a new page after a real navigation.
+        return client.current_url != previous_url and bool(
+            EC.staleness_of(previous_items[0])(None)
+        )
+
+    return bool(client.wait_until(settled, timeout))
+
+
 def scrape_paginated_listing(
     url: str,
     item_locator: Locator,
@@ -1043,11 +1115,17 @@ def scrape_paginated_listing(
     Open a paginated listing, traverse pages by clicking the next-page control,
     extract items from each page, and close the browser.
 
+    Both URL-based and in-place (JavaScript) pagination are supported: after
+    each click the function waits for the listed items to change.  Traversal
+    stops when the next-page control is missing or stays disabled, or when the
+    click produces no new page within *timeout* seconds.
+
     :param item_locator: ``(strategy, value)`` locator matching each item on a page.
     :param fields: Mapping of ``field_name -> (strategy, value)`` sub-locators
         relative to each item element.
     :param next_page_locator: ``(strategy, value)`` locator for the 'next page' button.
     :param max_pages: Hard cap on pages to visit (including the first).
+    :param timeout: Maximum seconds to wait for the next page after a click.
     :param limit: Stop after collecting this many items. ``None`` means no limit.
     :param driver: Optional existing :class:`SeleniumClient`. When provided the
         browser is not closed after the call.
@@ -1060,7 +1138,7 @@ def scrape_paginated_listing(
 
         collected: List[Dict[str, Optional[str]]] = []
 
-        for _ in range(max_pages):
+        for page_number in range(1, max_pages + 1):
             elements = client.find_elements_when_present(to_selenium(item_locator))
             for el in elements:
                 record: Dict[str, Optional[str]] = {}
@@ -1074,21 +1152,31 @@ def scrape_paginated_listing(
                 if limit is not None and len(collected) >= limit:
                     return collected
 
+            if page_number == max_pages:
+                break
+
+            if not client.find_elements_by_locator(to_selenium(next_page_locator)):
+                break  # No next page — listing exhausted
+
             try:
-                next_btn = client.find_element_by_locator(
-                    to_selenium(next_page_locator)
+                # Retried briefly: the control may be disabled or re-rendered
+                # while the page finishes loading.
+                before = client.wait_until(
+                    lambda: _click_next_page(client, item_locator, next_page_locator),
+                    1.5,
                 )
-                prev_url = client.current_url
-                next_btn.click()
-                time.sleep(1.5)
-                if client.current_url == prev_url:
-                    break  # URL unchanged — button was likely disabled
             except (
                 NoSuchElementException,
                 ElementClickInterceptedException,
                 ElementNotInteractableException,
             ):
-                break  # No next page — listing exhausted
+                break  # Control cannot be clicked — listing exhausted
+
+            if not before:
+                break  # Control stays disabled — listing exhausted
+
+            if not _wait_for_new_page(client, item_locator, *before, timeout):
+                break  # The click did not lead to a new page
 
         return collected
     finally:

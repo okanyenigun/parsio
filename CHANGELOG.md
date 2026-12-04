@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   immediately. Use the new methods or `wait_for_element` where waiting is needed.
 - `scrape_load_more_listing` waits up to `timeout` seconds for new items after
   each click and stops when none appear.
+- `scrape_paginated_listing` waits up to `timeout` seconds for the next page
+  after each click, and stops early when the next-page control is disabled.
 
 ### Fixed
 
@@ -36,6 +38,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   while waiting for `success_locator`.
 - `scrape_load_more_listing` no longer loses a slow-loading batch when the
   button is removed while it loads.
+- `scrape_paginated_listing` no longer stops after the first page when
+  pagination re-renders results without changing the URL, or collects a page
+  twice when the URL changes before the content does.
 
 ## [0.0.2] - 2026-08-14
 
