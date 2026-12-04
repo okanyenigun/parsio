@@ -7,7 +7,6 @@ from selenium.common.exceptions import (
     TimeoutException,
     WebDriverException,
 )
-from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from typing import Any, Callable, Optional, List, Tuple
@@ -96,7 +95,6 @@ class SeleniumClient:
         self.close()
         time.sleep(self._wait_time * 2)
         self._initialize_driver()
-        return
 
     def go_to(
         self,
@@ -200,7 +198,6 @@ class SeleniumClient:
         )
         element.click()
         time.sleep(self._wait_time)
-        return
 
     ######## Context Manager & Destructor #######
     def __enter__(self):

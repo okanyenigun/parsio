@@ -2,7 +2,6 @@ import re
 import time
 from functools import wraps
 from typing import Callable, Any, Optional
-
 from selenium.common.exceptions import (
     InvalidArgumentException,
     InvalidSelectorException,
@@ -89,7 +88,10 @@ def retry_browser(max_retries: int = 3, enable_progressive: bool = True):
             def reset() -> None:  # Phase 3
                 self._reset_and_restore(self._get_stored_url())
 
-            for label, recover in ((" after refresh", refresh), (" after reset", reset)):
+            for label, recover in (
+                (" after refresh", refresh),
+                (" after reset", reset),
+            ):
                 try:
                     recover()
                 except Exception as e:

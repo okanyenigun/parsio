@@ -32,7 +32,7 @@ def detect_chrome_path_and_version() -> Tuple[str, int]:
         ]
         path = None
         for p in possible_paths:
-            if subprocess.run(["which", p], capture_output=True).returncode == 0:
+            if subprocess.run(["which", p], capture_output=True, check=False).returncode == 0:
                 path = p
                 break
         if not path:
