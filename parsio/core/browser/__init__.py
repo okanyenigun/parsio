@@ -1,6 +1,11 @@
+from .client import (
+    NavigationError,
+)
 from .use_cases import (
     create_client,
     close_client,
+    navigate_to_page,
+    click_page_element,
     scrape_page_text,
     scrape_page_html,
     scrape_links_from_page,
@@ -8,11 +13,23 @@ from .use_cases import (
     scrape_cards_from_listing_page,
     scrape_infinite_scroll_html,
     scrape_infinite_scroll_attributes,
+    scrape_load_more_listing,
+    apply_filters_and_scrape_results,
+    login_and_scrape_page,
+    submit_form,
+    search_site_and_extract_results,
+    scrape_paginated_listing,
+    take_page_screenshot,
+    monitor_page_for_change,
+    extract_from_modal_workflow,
 )
 
 __all__ = [
+    "NavigationError",
     "create_client",
     "close_client",
+    "navigate_to_page",
+    "click_page_element",
     "scrape_page_text",
     "scrape_page_html",
     "scrape_links_from_page",
@@ -20,4 +37,13 @@ __all__ = [
     "scrape_cards_from_listing_page",
     "scrape_infinite_scroll_html",
     "scrape_infinite_scroll_attributes",
+    "scrape_load_more_listing",
+    "apply_filters_and_scrape_results",
+    "login_and_scrape_page",
+    "submit_form",
+    "search_site_and_extract_results",
+    "scrape_paginated_listing",
+    "take_page_screenshot",
+    "monitor_page_for_change",
+    "extract_from_modal_workflow",
 ]

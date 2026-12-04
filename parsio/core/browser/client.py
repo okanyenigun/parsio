@@ -1,11 +1,37 @@
+import os
+import signal
 import time
 import undetected_chromedriver as uc
-from selenium.webdriver.common.by import By
+from selenium.common.exceptions import (
+    StaleElementReferenceException,
+    TimeoutException,
+    WebDriverException,
+)
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
-from typing import Optional, List, Tuple
-from .decorators import retry_browser
-from .utils import detect_chrome_path_and_version
+from typing import Any, Callable, Optional, List, Tuple
+from .decorators import network_error_code, retry_browser
+from .utils import (
+    detect_chrome_path_and_version,
+    get_chrome_version,
+    to_selenium,
+)
+
+
+class NavigationError(WebDriverException):
+    """
+    Raised when a page cannot be loaded: an HTTP 4xx/5xx response, or a network,
+    TLS or redirect failure.
+
+    :ivar url: The requested URL.
+    :ivar status: HTTP status code, or ``None`` when there was no HTTP error
+        response.
+    """
+
+    def __init__(self, url: str, reason: str, status: Optional[int] = None):
+        super().__init__(f"{reason} while loading {url!r}")
+        self.url = url
+        self.status = status
 
 
 class SeleniumClient:
@@ -17,7 +43,10 @@ class SeleniumClient:
         timeout: int = 30,
         binary_location: Optional[str] = None,
         version_main: Optional[int] = None,
+        raise_on_http_error: bool = True,
     ):
+        self._raise_on_http_error = raise_on_http_error
+        self._last_status: Optional[int] = None
         self._binary_location = binary_location
         self._version_main = version_main
         self._headless = headless
@@ -29,17 +58,6 @@ class SeleniumClient:
         else:
             self._driver = driver
 
-        self._by_mapping = {
-            "id": By.ID,
-            "name": By.NAME,
-            "class": By.CLASS_NAME,
-            "tag": By.TAG_NAME,
-            "link": By.LINK_TEXT,
-            "partial_link": By.PARTIAL_LINK_TEXT,
-            "css_selector": By.CSS_SELECTOR,
-            "xpath": By.XPATH,
-        }
-
     @property
     def page_source(self) -> str:
         return self._driver.page_source
@@ -47,6 +65,12 @@ class SeleniumClient:
     @property
     def current_url(self) -> str:
         return self._driver.current_url
+
+    @property
+    def last_status(self) -> Optional[int]:
+        """HTTP status of the page loaded by the last :meth:`go_to`, or ``None``
+        if the browser did not report one."""
+        return self._last_status
 
     ######## Public API ########
 
@@ -56,29 +80,7 @@ class SeleniumClient:
                 self._driver.quit()
             except Exception as e:
                 print(f"[INFO] Error closing driver: {e}")
-                # Force kill Chrome processes if quit fails
-                try:
-                    import psutil
-
-                    for proc in psutil.process_iter(["pid", "name", "cmdline"]):
-                        try:
-                            cmdline = proc.info.get("cmdline", [])
-                            if cmdline and any(
-                                "chrome" in str(arg).lower() for arg in cmdline
-                            ):
-                                if any(
-                                    "chromedriver" in str(arg).lower()
-                                    or "undetected" in str(arg).lower()
-                                    for arg in cmdline
-                                ):
-                                    proc.kill()
-                                    print(
-                                        f"[INFO] Killed orphaned Chrome process: {proc.info['pid']}"
-                                    )
-                        except (psutil.NoSuchProcess, psutil.AccessDenied):
-                            pass
-                except ImportError:
-                    print("[WARN] psutil not available for process cleanup")
+                self._kill_own_processes()
             finally:
                 self._driver = None
 
@@ -93,41 +95,64 @@ class SeleniumClient:
         self.close()
         time.sleep(self._wait_time * 2)
         self._initialize_driver()
-        return
 
-    @retry_browser(max_retries=3, enable_progressive=True)
     def go_to(
         self,
         url: str,
         wait_element: Optional[str] = None,
         wait_by: Optional[str] = None,
     ) -> None:
+        """
+        Navigate to *url* and optionally wait for an element.
+
+        :param wait_element: Value of the element to wait for.
+        :param wait_by: Locator strategy for *wait_element*, see
+            :data:`~parsio.core.browser.utils.Locator`.
+        :raises NavigationError: The page could not be loaded, or the server
+            answered with a 4xx/5xx status and ``raise_on_http_error`` is set.
+        :raises ValueError: *wait_by* is not a supported strategy.
+        """
+        wait_locator: Optional[Tuple[str, str]] = None
+        if wait_element and wait_by:
+            wait_locator = to_selenium((wait_by, wait_element))
+
+        try:
+            error = self._load(url, wait_locator)
+        except WebDriverException as exc:
+            code = network_error_code(exc)
+            if code:
+                raise NavigationError(url, code) from exc
+            raise
+        if error:
+            raise error
+
+    @retry_browser(max_retries=3, enable_progressive=True)
+    def _load(
+        self, url: str, wait_locator: Optional[Tuple[str, str]]
+    ) -> Optional[NavigationError]:
+        if self._driver is None:
+            self._initialize_driver()  # closed, or an earlier restart failed
         self._ensure_window()
+        self._last_status = None
         self._driver.get(url)
         time.sleep(self._wait_time)
 
-        if wait_element and wait_by:
-            locator = self._by_mapping.get(wait_by.lower())
-            if not locator:
-                raise ValueError(f"Unsupported wait_by value: {wait_by}")
+        # Returned rather than raised, so that an error page is not retried.
+        error = self._check_navigation(url)
+        if error:
+            return error
+
+        if wait_locator:
             WebDriverWait(self._driver, self._wait_time * 10).until(
-                EC.presence_of_element_located((locator, wait_element))
+                EC.presence_of_element_located(wait_locator)
             )
-        else:
-            self._driver.implicitly_wait(self._wait_time * 10)
-        return
+        return None
 
     def find_element(self, by: str, value: str) -> Optional[object]:
-        locator = self._by_mapping.get(by.lower())
-        if not locator:
-            raise ValueError(f"Unsupported by value: {by}")
-        return self._driver.find_element(locator, value)
+        return self._driver.find_element(*to_selenium((by, value)))
 
     def find_elements(self, by: str, value: str) -> List[object]:
-        locator = self._by_mapping.get(by.lower())
-        if not locator:
-            raise ValueError(f"Unsupported by value: {by}")
-        return self._driver.find_elements(locator, value)
+        return self._driver.find_elements(*to_selenium((by, value)))
 
     def scroll_to_bottom(self) -> bool:
         """
@@ -168,16 +193,11 @@ class SeleniumClient:
         return new_y > prev_y
 
     def click(self, wait_element: str, wait_by: str) -> None:
-        locator = self._by_mapping.get(wait_by.lower())
-        if not locator:
-            raise ValueError(f"Unsupported by value: {wait_by}")
-
         element = WebDriverWait(self._driver, self._timeout).until(
-            EC.element_to_be_clickable((locator, wait_element))
+            EC.element_to_be_clickable(to_selenium((wait_by, wait_element)))
         )
         element.click()
         time.sleep(self._wait_time)
-        return
 
     ######## Context Manager & Destructor #######
     def __enter__(self):
@@ -197,6 +217,25 @@ class SeleniumClient:
             pass
 
     ######## Internal Methods ########
+
+    def _kill_own_processes(self) -> None:
+        """Force-kill the chromedriver and browser behind this client's driver,
+        leaving other browsers on the machine alone."""
+        service = getattr(self._driver, "service", None)
+        chromedriver = getattr(service, "process", None)
+        if chromedriver is not None:
+            try:
+                chromedriver.kill()
+            except OSError:
+                pass
+
+        browser_pid = getattr(self._driver, "browser_pid", None)
+        if isinstance(browser_pid, int) and browser_pid > 0:
+            try:
+                # Windows has no SIGKILL; SIGTERM terminates the process there.
+                os.kill(browser_pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+            except OSError:
+                pass  # Already gone
 
     def _initialize_driver(self):
         options = uc.ChromeOptions()
@@ -241,13 +280,14 @@ class SeleniumClient:
         options.add_argument("--remote-debugging-port=0")
 
         # Auto-detect Chrome/Canary if not provided
-        if not self._binary_location or not self._version_main:
+        if not self._binary_location:
             detected_path, detected_version = detect_chrome_path_and_version()
-            if not self._binary_location:
-                self._binary_location = detected_path
-                options.binary_location = self._binary_location
+            self._binary_location = detected_path
+            options.binary_location = self._binary_location
             if not self._version_main:
                 self._version_main = detected_version
+        elif not self._version_main:
+            self._version_main = get_chrome_version(self._binary_location)
 
         self._driver = uc.Chrome(
             options=options,
@@ -278,12 +318,54 @@ class SeleniumClient:
             EC.presence_of_element_located(locator)
         )
 
+    def wait_until(
+        self, condition: Callable[[], Any], timeout: Optional[float] = None
+    ) -> Any:
+        """
+        Poll *condition* until it returns a truthy value and return that value,
+        or ``False`` if *timeout* seconds pass first.  Missing and stale element
+        errors raised by *condition* count as "not yet".
+
+        *timeout* defaults to ``wait_time * 10`` seconds.
+        """
+        if timeout is None:
+            timeout = self._wait_time * 10
+        wait = WebDriverWait(
+            self._driver,
+            timeout,
+            ignored_exceptions=(StaleElementReferenceException,),
+        )
+        try:
+            return wait.until(lambda _: condition())
+        except TimeoutException:
+            return False
+
+    def find_elements_when_present(
+        self, locator: Tuple[str, str], timeout: Optional[float] = None
+    ) -> List:
+        """Like :meth:`find_elements_by_locator`, but wait for at least one match.
+        Returns an empty list if none appears within *timeout* seconds."""
+        return (
+            self.wait_until(lambda: self.find_elements_by_locator(locator), timeout)
+            or []
+        )
+
+    def find_element_when_present(
+        self, locator: Tuple[str, str], timeout: Optional[float] = None
+    ):
+        """Like :meth:`find_element_by_locator`, but wait for the element to appear.
+        Raises ``NoSuchElementException`` if it does not within *timeout* seconds."""
+        elements = self.find_elements_when_present(locator, timeout)
+        return elements[0] if elements else self.find_element_by_locator(locator)
+
     def find_elements_by_locator(self, locator: Tuple[str, str]) -> List:
-        """Find all elements matching a raw Selenium ``(By, value)`` locator tuple."""
+        """Find all elements matching a raw Selenium ``(By, value)`` locator tuple
+        without waiting."""
         return self._driver.find_elements(*locator)
 
     def find_element_by_locator(self, locator: Tuple[str, str]):
-        """Find a single element matching a raw Selenium ``(By, value)`` locator tuple.
+        """Find a single element matching a raw Selenium ``(By, value)`` locator tuple
+        without waiting.
         Raises ``NoSuchElementException`` when no match is found."""
         return self._driver.find_element(*locator)
 
@@ -411,6 +493,28 @@ class SeleniumClient:
         """Resize the browser window."""
         self._driver.set_window_size(width, height)
 
+    def _check_navigation(self, url: str) -> Optional[NavigationError]:
+        """Record the status of the current document and return the error it
+        represents, if any."""
+        try:
+            document_url, status = self._driver.execute_script(
+                "const e = performance.getEntriesByType('navigation')[0];"
+                " return [document.URL, (e && e.responseStatus) || 0];"
+            )
+        except WebDriverException:
+            return None  # e.g. an alert is open; the outcome cannot be determined
+
+        self._last_status = status or None
+        # Chrome renders its own page for failures instead of raising.
+        is_browser_error_page = document_url.startswith("chrome-error://")
+
+        if status >= 400:
+            if self._raise_on_http_error:
+                return NavigationError(url, f"HTTP {status}", status)
+        elif is_browser_error_page:
+            return NavigationError(url, "Browser error page")
+        return None
+
     def _ensure_window(self) -> None:
         """Recover from a closed window (common with Chrome Canary nightly builds).
 
@@ -453,8 +557,11 @@ class SeleniumClient:
         time.sleep(self._wait_time * 2)
         self._initialize_driver()
         if url:
-            self._driver.get(url)
-            time.sleep(self._wait_time)
+            try:
+                self._driver.get(url)
+                time.sleep(self._wait_time)
+            except WebDriverException:
+                pass  # The retried call navigates itself; a dead URL must not stop it
 
 
 def resolve_client(

@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from typing import Optional
-from urllib.parse import urlparse
-
 import requests
+from email.message import Message
+from typing import Optional, Self, TypedDict
+from urllib.parse import urlparse
+from bs4.dammit import EncodingDetector
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
@@ -32,6 +33,23 @@ class NonHTMLResponseError(FetchError):
 # ---------------------------------------------------------------------------
 # HTML Fetcher
 # ---------------------------------------------------------------------------
+
+
+class FetcherOptions(TypedDict, total=False):
+    """Keyword arguments of :class:`HTMLFetcher`; see its constructor."""
+
+    timeout: tuple[int, int]
+    max_retries: int
+    backoff_factor: float
+    max_content_bytes: int
+    user_agent: str
+    default_headers: Optional[dict[str, str]]
+    default_cookies: Optional[dict[str, str]]
+    proxies: Optional[dict[str, str]]
+    verify_ssl: bool
+    allow_redirects: bool
+    max_redirects: int
+    encoding: Optional[str]
 
 
 class HTMLFetcher:
@@ -84,7 +102,9 @@ class HTMLFetcher:
         :param verify_ssl: Verify TLS certificates. Keep True in production.
         :param allow_redirects: Follow HTTP redirects.
         :param max_redirects: Maximum redirect hops before raising FetchError.
-        :param encoding: Force a character encoding; auto-detected when None.
+        :param encoding: Force a character encoding. When None, it is taken from
+            the byte order mark, the Content-Type charset or the document's own
+            declaration; failing those, UTF-8 is tried and then Windows-1252.
         """
         self.timeout = timeout
         self.max_retries = max_retries
@@ -105,7 +125,7 @@ class HTMLFetcher:
     # Context-manager support
     # ------------------------------------------------------------------
 
-    def __enter__(self) -> HTMLFetcher:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *_: object) -> None:
@@ -138,6 +158,24 @@ class HTMLFetcher:
         :raises NonHTMLResponseError: Server did not return HTML.
         :raises FetchError: Any other network or HTTP-level failure.
         """
+        html, _ = self.fetch_with_url(
+            url, extra_headers=extra_headers, extra_cookies=extra_cookies
+        )
+        return html
+
+    def fetch_with_url(
+        self,
+        url: str,
+        *,
+        extra_headers: Optional[dict[str, str]] = None,
+        extra_cookies: Optional[dict[str, str]] = None,
+    ) -> tuple[str, str]:
+        """
+        Like :meth:`fetch`, but also return the URL the document was served from,
+        which differs from *url* after redirects.
+
+        :return: ``(html, final_url)``.
+        """
         self._validate_url(url)
 
         merged_headers = {**self.default_headers, **(extra_headers or {})}
@@ -156,7 +194,7 @@ class HTMLFetcher:
             )
             raw_bytes = self._read_response(url, response)
 
-        except (FetchError,):
+        except FetchError:
             raise
         except requests.exceptions.SSLError as exc:
             raise FetchError(f"SSL error fetching {url!r}: {exc}") from exc
@@ -178,7 +216,7 @@ class HTMLFetcher:
 
         self._assert_html_content_type(response)
 
-        return self._decode(raw_bytes, response)
+        return self._decode(raw_bytes, response), response.url
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -201,12 +239,13 @@ class HTMLFetcher:
         session.mount("https://", adapter)
         session.mount("http://", adapter)
         session.max_redirects = self.max_redirects
+        # Accept-Encoding is deliberately left at the requests default, which only
+        # lists encodings that can be decoded with the installed packages.
         session.headers.update(
             {
                 "User-Agent": self.user_agent,
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                 "Accept-Language": "en-US,en;q=0.5",
-                "Accept-Encoding": "gzip, deflate, br",
                 "DNT": "1",
                 "Connection": "keep-alive",
                 "Upgrade-Insecure-Requests": "1",
@@ -260,5 +299,31 @@ class HTMLFetcher:
     def _decode(self, raw_bytes: bytes, response: requests.Response) -> str:
         if self.encoding:
             return raw_bytes.decode(self.encoding, errors="replace")
-        detected = response.encoding or response.apparent_encoding or "utf-8"
-        return raw_bytes.decode(detected, errors="replace")
+
+        # In order of authority: byte order mark, charset in the Content-Type
+        # header, charset declared inside the document. response.encoding is not
+        # used because requests reports ISO-8859-1 for any text/* type that has
+        # no charset.
+        body, bom_encoding = EncodingDetector.strip_byte_order_mark(raw_bytes)
+        declared = (
+            bom_encoding,
+            self._header_charset(response),
+            EncodingDetector.find_declared_encoding(body, is_html=True),
+        )
+        for encoding in filter(None, declared):
+            try:
+                return body.decode(encoding, errors="replace")
+            except (LookupError, ValueError):
+                continue  # unknown or non-text codec name
+
+        # Nothing usable is declared. Statistical detection often misreads short
+        # Western European pages, so try UTF-8 and then the common browser default.
+        try:
+            return body.decode("utf-8")
+        except UnicodeDecodeError:
+            return body.decode("cp1252", errors="replace")
+
+    def _header_charset(self, response: requests.Response) -> Optional[str]:
+        message = Message()
+        message["Content-Type"] = response.headers.get("Content-Type", "")
+        return message.get_content_charset()
