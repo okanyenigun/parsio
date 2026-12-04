@@ -201,12 +201,13 @@ class HTMLFetcher:
         session.mount("https://", adapter)
         session.mount("http://", adapter)
         session.max_redirects = self.max_redirects
+        # Accept-Encoding is deliberately left at the requests default, which only
+        # lists encodings that can be decoded with the installed packages.
         session.headers.update(
             {
                 "User-Agent": self.user_agent,
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                 "Accept-Language": "en-US,en;q=0.5",
-                "Accept-Encoding": "gzip, deflate, br",
                 "DNT": "1",
                 "Connection": "keep-alive",
                 "Upgrade-Insecure-Requests": "1",
