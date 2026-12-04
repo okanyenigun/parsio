@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-from email.message import Message
-from typing import Optional
-from urllib.parse import urlparse
-
 import requests
+from email.message import Message
+from typing import Optional, Self, TypedDict
+from urllib.parse import urlparse
 from bs4.dammit import EncodingDetector
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -34,6 +33,23 @@ class NonHTMLResponseError(FetchError):
 # ---------------------------------------------------------------------------
 # HTML Fetcher
 # ---------------------------------------------------------------------------
+
+
+class FetcherOptions(TypedDict, total=False):
+    """Keyword arguments of :class:`HTMLFetcher`; see its constructor."""
+
+    timeout: tuple[int, int]
+    max_retries: int
+    backoff_factor: float
+    max_content_bytes: int
+    user_agent: str
+    default_headers: Optional[dict[str, str]]
+    default_cookies: Optional[dict[str, str]]
+    proxies: Optional[dict[str, str]]
+    verify_ssl: bool
+    allow_redirects: bool
+    max_redirects: int
+    encoding: Optional[str]
 
 
 class HTMLFetcher:
@@ -109,7 +125,7 @@ class HTMLFetcher:
     # Context-manager support
     # ------------------------------------------------------------------
 
-    def __enter__(self) -> HTMLFetcher:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *_: object) -> None:
@@ -142,6 +158,24 @@ class HTMLFetcher:
         :raises NonHTMLResponseError: Server did not return HTML.
         :raises FetchError: Any other network or HTTP-level failure.
         """
+        html, _ = self.fetch_with_url(
+            url, extra_headers=extra_headers, extra_cookies=extra_cookies
+        )
+        return html
+
+    def fetch_with_url(
+        self,
+        url: str,
+        *,
+        extra_headers: Optional[dict[str, str]] = None,
+        extra_cookies: Optional[dict[str, str]] = None,
+    ) -> tuple[str, str]:
+        """
+        Like :meth:`fetch`, but also return the URL the document was served from,
+        which differs from *url* after redirects.
+
+        :return: ``(html, final_url)``.
+        """
         self._validate_url(url)
 
         merged_headers = {**self.default_headers, **(extra_headers or {})}
@@ -160,7 +194,7 @@ class HTMLFetcher:
             )
             raw_bytes = self._read_response(url, response)
 
-        except (FetchError,):
+        except FetchError:
             raise
         except requests.exceptions.SSLError as exc:
             raise FetchError(f"SSL error fetching {url!r}: {exc}") from exc
@@ -182,7 +216,7 @@ class HTMLFetcher:
 
         self._assert_html_content_type(response)
 
-        return self._decode(raw_bytes, response)
+        return self._decode(raw_bytes, response), response.url
 
     # ------------------------------------------------------------------
     # Internal helpers

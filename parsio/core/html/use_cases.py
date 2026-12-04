@@ -1,45 +1,49 @@
+"""
+Extraction helpers for static HTML.
+
+Every public function takes either *html* or a *url* keyword argument; at least
+one is required.  With only *url*, the page is fetched with an
+:class:`~parsio.core.html.content.HTMLFetcher`, whose
+:class:`~parsio.core.html.content.FetchError` exceptions propagate.  Its
+constructor arguments can be passed as extra keyword arguments::
+
+    extract_links(url="https://example.com", timeout=(5, 20), max_retries=1)
+
+When *html* is given nothing is fetched.
+"""
+
 import re
-from typing import Any, Dict, List, Optional
 from urllib.parse import urljoin, urlparse
-
-from bs4 import BeautifulSoup, Comment, Tag
-
-# Tags that contribute no visible content and should be stripped before text extraction.
-_NON_CONTENT_TAGS = [
-    "script",
-    "style",
-    "noscript",
-    "head",
-    "meta",
-    "link",
-    "iframe",
-    "object",
-    "embed",
-]
-
-# URL schemes that are not navigable page links.
-_SKIP_SCHEMES = {"javascript", "mailto", "tel", "data", "vbscript"}
+from typing import Any, Dict, List, Optional, Unpack
+from .content import FetcherOptions
+from .helpers import (
+    _NON_CONTENT_TAGS,
+    _SKIP_SCHEMES,
+    _guard_html,
+    _load_html,
+    _option_entry,
+    _parse,
+    _require,
+)
 
 
-def _parse(html: str) -> BeautifulSoup:
-    """Return a BeautifulSoup tree, always using the pure-Python parser."""
-    return BeautifulSoup(html, "html.parser")
-
-
-def _guard_html(html: str) -> bool:
-    """Return True when the input is a non-empty string worth parsing."""
-    return isinstance(html, str) and bool(html.strip())
-
-
-def extract_text_content(html: str) -> str:
+def extract_text_content(
+    html: Optional[str] = None,
+    *,
+    url: Optional[str] = None,
+    **fetcher_options: Unpack[FetcherOptions],
+) -> str:
     """
     Extract all human-readable text content from the given HTML.
 
     Removes scripts, styles, and non-visible elements, returning a clean text body.
 
-    :param html: Raw HTML string.
+    :param html: Raw HTML string. Optional when *url* is given.
+    :param url: Page to fetch when *html* is not given.
+    :param fetcher_options: ``HTMLFetcher`` settings used to fetch *url*.
     :return: Cleaned plain text.
     """
+    html, _ = _load_html(html, url, fetcher_options)
     if not _guard_html(html):
         return ""
 
@@ -54,7 +58,12 @@ def extract_text_content(html: str) -> str:
 
 
 def extract_links_in_scope(
-    html: str, container_selector: str, base_url: Optional[str] = None
+    html: Optional[str] = None,
+    container_selector: Optional[str] = None,
+    base_url: Optional[str] = None,
+    *,
+    url: Optional[str] = None,
+    **fetcher_options: Unpack[FetcherOptions],
 ) -> List[str]:
     """
     Extract hyperlink URLs only from within elements matching a CSS selector.
@@ -62,11 +71,18 @@ def extract_links_in_scope(
     Useful for scoping link extraction to a specific section of a page
     (e.g., a nav bar, a product grid, a sidebar).
 
-    :param html: Raw HTML string.
+    :param html: Raw HTML string. Optional when *url* is given.
+    :param url: Page to fetch when *html* is not given.
+    :param fetcher_options: ``HTMLFetcher`` settings used to fetch *url*.
     :param container_selector: CSS selector identifying the container(s) to search within.
-    :param base_url: Optional base URL for resolving relative links.
+    :param base_url: Base URL for resolving relative links. Defaults to *url*
+        (after any redirects when it is fetched).
     :return: Deduplicated list of URLs found inside the matched containers.
     """
+    _require(container_selector=container_selector)
+    html, page_url = _load_html(html, url, fetcher_options)
+    if base_url is None:
+        base_url = page_url
     if not _guard_html(html):
         return []
     if not container_selector or not container_selector.strip():
@@ -104,16 +120,28 @@ def extract_links_in_scope(
     return links
 
 
-def extract_links(html: str, base_url: Optional[str] = None) -> List[str]:
+def extract_links(
+    html: Optional[str] = None,
+    base_url: Optional[str] = None,
+    *,
+    url: Optional[str] = None,
+    **fetcher_options: Unpack[FetcherOptions],
+) -> List[str]:
     """
     Extract all hyperlink URLs from the HTML.
 
     Optionally resolves relative URLs using a base URL.
 
-    :param html: Raw HTML string.
-    :param base_url: Optional base URL for resolving relative links.
+    :param html: Raw HTML string. Optional when *url* is given.
+    :param url: Page to fetch when *html* is not given.
+    :param fetcher_options: ``HTMLFetcher`` settings used to fetch *url*.
+    :param base_url: Base URL for resolving relative links. Defaults to *url*
+        (after any redirects when it is fetched).
     :return: List of absolute or raw URLs.
     """
+    html, page_url = _load_html(html, url, fetcher_options)
+    if base_url is None:
+        base_url = page_url
     if not _guard_html(html):
         return []
 
@@ -153,13 +181,21 @@ def extract_links(html: str, base_url: Optional[str] = None) -> List[str]:
     return links
 
 
-def extract_images(html: str) -> List[Dict[str, Optional[str]]]:
+def extract_images(
+    html: Optional[str] = None,
+    *,
+    url: Optional[str] = None,
+    **fetcher_options: Unpack[FetcherOptions],
+) -> List[Dict[str, Optional[str]]]:
     """
     Extract all image sources and metadata from the HTML.
 
-    :param html: Raw HTML string.
+    :param html: Raw HTML string. Optional when *url* is given.
+    :param url: Page to fetch when *html* is not given.
+    :param fetcher_options: ``HTMLFetcher`` settings used to fetch *url*.
     :return: List of dictionaries containing image attributes (e.g., src, alt).
     """
+    html, _ = _load_html(html, url, fetcher_options)
     if not _guard_html(html):
         return []
 
@@ -187,15 +223,23 @@ def extract_images(html: str) -> List[Dict[str, Optional[str]]]:
     return images
 
 
-def extract_table_data(html: str) -> List[List[List[str]]]:
+def extract_table_data(
+    html: Optional[str] = None,
+    *,
+    url: Optional[str] = None,
+    **fetcher_options: Unpack[FetcherOptions],
+) -> List[List[List[str]]]:
     """
     Extract all tables from the HTML.
 
     Each table is represented as a list of rows, and each row is a list of cell values.
 
-    :param html: Raw HTML string.
+    :param html: Raw HTML string. Optional when *url* is given.
+    :param url: Page to fetch when *html* is not given.
+    :param fetcher_options: ``HTMLFetcher`` settings used to fetch *url*.
     :return: List of tables.
     """
+    html, _ = _load_html(html, url, fetcher_options)
     if not _guard_html(html):
         return []
 
@@ -218,8 +262,11 @@ def extract_table_data(html: str) -> List[List[List[str]]]:
 
 
 def extract_table_as_records(
-    html: str,
+    html: Optional[str] = None,
     selector: Optional[str] = None,
+    *,
+    url: Optional[str] = None,
+    **fetcher_options: Unpack[FetcherOptions],
 ) -> List[Dict[str, Any]]:
     """
     Extract a single HTML table as a list of records (dicts).
@@ -228,11 +275,14 @@ def extract_table_as_records(
     become the dictionary keys. If duplicate header names exist they are
     suffixed with their column index to avoid key collisions.
 
-    :param html: Raw HTML string.
+    :param html: Raw HTML string. Optional when *url* is given.
+    :param url: Page to fetch when *html* is not given.
+    :param fetcher_options: ``HTMLFetcher`` settings used to fetch *url*.
     :param selector: Optional CSS selector to target a specific table.
         When omitted, the first table found in the document is used.
     :return: List of row dicts, or an empty list when no table is found.
     """
+    html, _ = _load_html(html, url, fetcher_options)
     if not _guard_html(html):
         return []
 
@@ -283,14 +333,24 @@ def extract_table_as_records(
     return records
 
 
-def extract_elements_by_selector(html: str, selector: str) -> List[str]:
+def extract_elements_by_selector(
+    html: Optional[str] = None,
+    selector: Optional[str] = None,
+    *,
+    url: Optional[str] = None,
+    **fetcher_options: Unpack[FetcherOptions],
+) -> List[str]:
     """
     Extract text or HTML content of elements matching a CSS selector.
 
-    :param html: Raw HTML string.
+    :param html: Raw HTML string. Optional when *url* is given.
+    :param url: Page to fetch when *html* is not given.
+    :param fetcher_options: ``HTMLFetcher`` settings used to fetch *url*.
     :param selector: CSS selector string.
     :return: List of extracted element contents.
     """
+    _require(selector=selector)
+    html, _ = _load_html(html, url, fetcher_options)
     if not _guard_html(html):
         return []
     if not selector or not selector.strip():
@@ -307,15 +367,26 @@ def extract_elements_by_selector(html: str, selector: str) -> List[str]:
     return [el.get_text(separator=" ", strip=True) for el in elements]
 
 
-def extract_attributes(html: str, tag: str, attribute: str) -> List[str]:
+def extract_attributes(
+    html: Optional[str] = None,
+    tag: Optional[str] = None,
+    attribute: Optional[str] = None,
+    *,
+    url: Optional[str] = None,
+    **fetcher_options: Unpack[FetcherOptions],
+) -> List[str]:
     """
     Extract specific attribute values from all matching tags.
 
-    :param html: Raw HTML string.
+    :param html: Raw HTML string. Optional when *url* is given.
+    :param url: Page to fetch when *html* is not given.
+    :param fetcher_options: ``HTMLFetcher`` settings used to fetch *url*.
     :param tag: HTML tag name (e.g., 'a', 'img').
     :param attribute: Attribute name (e.g., 'href', 'src').
     :return: List of attribute values.
     """
+    _require(tag=tag, attribute=attribute)
+    html, _ = _load_html(html, url, fetcher_options)
     if not _guard_html(html):
         return []
     if not tag or not tag.strip() or not attribute or not attribute.strip():
@@ -337,15 +408,23 @@ def extract_attributes(html: str, tag: str, attribute: str) -> List[str]:
     return values
 
 
-def extract_metadata(html: str) -> Dict[str, Optional[str]]:
+def extract_metadata(
+    html: Optional[str] = None,
+    *,
+    url: Optional[str] = None,
+    **fetcher_options: Unpack[FetcherOptions],
+) -> Dict[str, Optional[str]]:
     """
     Extract metadata from the HTML head section.
 
     Includes title, meta description, and common Open Graph tags.
 
-    :param html: Raw HTML string.
+    :param html: Raw HTML string. Optional when *url* is given.
+    :param url: Page to fetch when *html* is not given.
+    :param fetcher_options: ``HTMLFetcher`` settings used to fetch *url*.
     :return: Dictionary of metadata fields.
     """
+    html, _ = _load_html(html, url, fetcher_options)
     if not _guard_html(html):
         return {}
 
@@ -390,17 +469,25 @@ def extract_metadata(html: str) -> Dict[str, Optional[str]]:
 
 
 def extract_structured_blocks(
-    html: str, container_selector: str
+    html: Optional[str] = None,
+    container_selector: Optional[str] = None,
+    *,
+    url: Optional[str] = None,
+    **fetcher_options: Unpack[FetcherOptions],
 ) -> List[Dict[str, Any]]:
     """
     Extract repeated structured blocks (e.g., product cards, articles).
 
     Each block is returned as a dictionary of extracted fields.
 
-    :param html: Raw HTML string.
+    :param html: Raw HTML string. Optional when *url* is given.
+    :param url: Page to fetch when *html* is not given.
+    :param fetcher_options: ``HTMLFetcher`` settings used to fetch *url*.
     :param container_selector: CSS selector identifying each block.
     :return: List of structured data dictionaries.
     """
+    _require(container_selector=container_selector)
+    html, _ = _load_html(html, url, fetcher_options)
     if not _guard_html(html):
         return []
     if not container_selector or not container_selector.strip():
@@ -443,31 +530,23 @@ def extract_structured_blocks(
     return results
 
 
-def _option_entry(option: Tag) -> Dict[str, str]:
-    """Value and label of an ``<option>``, following browser defaults."""
-    # Only direct text: with unclosed tags, later options are parsed as children.
-    text = " ".join(
-        "".join(
-            node
-            for node in option.find_all(string=True, recursive=False)
-            if not isinstance(node, Comment)
-        ).split()
-    )
-    return {
-        "value": option.get("value", text),
-        "label": option.get("label") or text,
-    }
-
-
-def extract_form_fields(html: str) -> List[Dict[str, Any]]:
+def extract_form_fields(
+    html: Optional[str] = None,
+    *,
+    url: Optional[str] = None,
+    **fetcher_options: Unpack[FetcherOptions],
+) -> List[Dict[str, Any]]:
     """
     Extract all form input fields and their attributes.
 
-    :param html: Raw HTML string.
+    :param html: Raw HTML string. Optional when *url* is given.
+    :param url: Page to fetch when *html* is not given.
+    :param fetcher_options: ``HTMLFetcher`` settings used to fetch *url*.
     :return: List of dictionaries describing form fields (name, type, value, etc.).
         ``<select>`` entries also have ``options``, a list of
         ``{"value": ..., "label": ...}`` dictionaries.
     """
+    html, _ = _load_html(html, url, fetcher_options)
     if not _guard_html(html):
         return []
 
@@ -510,13 +589,21 @@ def extract_form_fields(html: str) -> List[Dict[str, Any]]:
     return fields
 
 
-def extract_headings(html: str) -> Dict[str, List[str]]:
+def extract_headings(
+    html: Optional[str] = None,
+    *,
+    url: Optional[str] = None,
+    **fetcher_options: Unpack[FetcherOptions],
+) -> Dict[str, List[str]]:
     """
     Extract all heading elements (h1-h6) from the HTML.
 
-    :param html: Raw HTML string.
+    :param html: Raw HTML string. Optional when *url* is given.
+    :param url: Page to fetch when *html* is not given.
+    :param fetcher_options: ``HTMLFetcher`` settings used to fetch *url*.
     :return: Dictionary mapping heading levels (e.g., 'h1') to lists of text.
     """
+    html, _ = _load_html(html, url, fetcher_options)
     if not _guard_html(html):
         return {}
 
@@ -535,9 +622,12 @@ def extract_headings(html: str) -> Dict[str, List[str]]:
 
 
 def extract_items(
-    html: str,
-    item_selector: str,
-    fields: Dict[str, str],
+    html: Optional[str] = None,
+    item_selector: Optional[str] = None,
+    fields: Optional[Dict[str, str]] = None,
+    *,
+    url: Optional[str] = None,
+    **fetcher_options: Unpack[FetcherOptions],
 ) -> List[Dict[str, Optional[str]]]:
     """
     Extract repeated items from static HTML using CSS selectors.
@@ -546,7 +636,9 @@ def extract_items(
     sub-elements with the per-field selectors and return their text.
 
     :param html: Raw HTML string (e.g. the value returned by
-        :func:`scrape_infinite_scroll_html`).
+        :func:`scrape_infinite_scroll_html`). Optional when *url* is given.
+    :param url: Page to fetch when *html* is not given.
+    :param fetcher_options: ``HTMLFetcher`` settings used to fetch *url*.
     :param item_selector: CSS selector that matches each repeated item element.
         Example: ``"div[itemprop='itemListElement']"``.
     :param fields: Mapping of ``field_name -> CSS selector`` for sub-elements
@@ -555,6 +647,8 @@ def extract_items(
         Example: ``{"name": "h2.product-name", "price": "span.price"}``.
     :return: List of dicts, one per matched item.
     """
+    _require(item_selector=item_selector, fields=fields)
+    html, _ = _load_html(html, url, fetcher_options)
     if not _guard_html(html):
         return []
     if not item_selector or not item_selector.strip():

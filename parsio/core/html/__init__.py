@@ -4,6 +4,7 @@ from .content import (
     ContentTooLargeError,
     NonHTMLResponseError,
     HTMLFetcher,
+    FetcherOptions,
 )
 from .download import (
     ImageDownloadResult,
@@ -31,6 +32,7 @@ __all__ = [
     "ContentTooLargeError",
     "NonHTMLResponseError",
     "HTMLFetcher",
+    "FetcherOptions",
     "ImageDownloadResult",
     "download_images",
     "extract_text_content",
