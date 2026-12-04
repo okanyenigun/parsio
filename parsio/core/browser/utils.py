@@ -1,8 +1,9 @@
+import os
 import re
 import subprocess
 from sys import platform
 from selenium.webdriver.common.by import By
-from typing import Tuple, Dict, Optional
+from typing import Tuple, Dict, List, Optional
 
 
 def detect_chrome_path_and_version() -> Tuple[str, int]:
@@ -15,8 +16,6 @@ def detect_chrome_path_and_version() -> Tuple[str, int]:
         ]
         path = None
         for p in possible_paths:
-            import os
-
             if os.path.exists(p):
                 path = p
                 print(f"Using Chrome path: {path}")
@@ -39,16 +38,55 @@ def detect_chrome_path_and_version() -> Tuple[str, int]:
         if not path:
             raise RuntimeError("Chrome/Chromium not found on Linux system")
     elif platform == "win32":
-        path = r"C:\Users\%USERNAME%\AppData\Local\Google\Chrome SxS\Application\chrome.exe"
+        path = next((p for p in _windows_chrome_paths() if os.path.exists(p)), None)
+        if not path:
+            raise RuntimeError("Chrome/Chrome Canary not found on Windows")
     else:
         raise RuntimeError("Unsupported OS")
 
     return path, get_chrome_version(path)
 
 
+def _windows_chrome_paths() -> List[str]:
+    """Standard Windows install locations, Canary first."""
+    installs = (
+        ("LOCALAPPDATA", "Chrome SxS"),
+        ("PROGRAMFILES", "Chrome"),
+        ("PROGRAMFILES(X86)", "Chrome"),
+        ("LOCALAPPDATA", "Chrome"),
+    )
+    return [
+        os.path.join(os.environ[variable], "Google", name, "Application", "chrome.exe")
+        for variable, name in installs
+        if os.environ.get(variable)
+    ]
+
+
+def _windows_chrome_version(path: str) -> int:
+    """
+    Read the major version from the folder (or ``.manifest`` file) named after
+    it beside the executable.  ``chrome.exe --version`` prints nothing on Windows.
+    """
+    directory = os.path.dirname(os.path.abspath(path))
+    versions = sorted(
+        tuple(int(part) for part in match.group(1).split("."))
+        for entry in os.listdir(directory)
+        if (match := re.fullmatch(r"(\d+\.\d+\.\d+\.\d+)(\.manifest)?", entry))
+    )
+    if not versions:
+        raise RuntimeError("no version folder beside the executable")
+    # While an update awaits a restart, the new version sits beside the current
+    # one and its executable is called new_chrome.exe.
+    update_pending = os.path.exists(os.path.join(directory, "new_chrome.exe"))
+    current = versions[-2] if update_pending and len(versions) > 1 else versions[-1]
+    return current[0]
+
+
 def get_chrome_version(path: str) -> int:
-    """Return the major version reported by the Chrome binary at *path*."""
+    """Return the major version of the Chrome binary at *path*."""
     try:
+        if platform == "win32":
+            return _windows_chrome_version(path)
         output = subprocess.check_output([path, "--version"], stderr=subprocess.STDOUT)
         ver_str = output.decode().strip()
         full = re.search(r"(\d+\.\d+\.\d+\.\d+)", ver_str).group(1)

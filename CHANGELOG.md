@@ -59,6 +59,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   twice when the URL changes before the content does.
 - Passing only `binary_location` to `SeleniumClient` now reads the version from
   that executable and no longer requires a standard Chrome installation.
+- Chrome detection on Windows works: it looks for Chrome Canary and then regular
+  Chrome in the standard install folders, and reads the version from the files
+  beside `chrome.exe`. The previous path contained a literal `%USERNAME%`.
 - `("class", "a b")` locators match elements having both classes instead of
   raising `InvalidSelectorException`.
 - `extract_metadata()` now returns the canonical URL; `canonical` was always

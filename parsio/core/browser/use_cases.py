@@ -45,7 +45,7 @@ def create_client(
 
     Chrome is located automatically.  Pass ``binary_location`` to use another
     Chrome or Chromium executable, and ``version_main`` (its major version) if
-    that cannot be read by running it with ``--version``.
+    that cannot be determined from the executable.
 
     When you pass this client as ``driver`` to any use case function, that function
     will not open or close the browser — lifecycle management stays with you::
