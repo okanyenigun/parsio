@@ -43,12 +43,16 @@ def detect_chrome_path_and_version() -> Tuple[str, int]:
     else:
         raise RuntimeError("Unsupported OS")
 
+    return path, get_chrome_version(path)
+
+
+def get_chrome_version(path: str) -> int:
+    """Return the major version reported by the Chrome binary at *path*."""
     try:
         output = subprocess.check_output([path, "--version"], stderr=subprocess.STDOUT)
         ver_str = output.decode().strip()
         full = re.search(r"(\d+\.\d+\.\d+\.\d+)", ver_str).group(1)
-        version_main = int(full.split(".")[0])
-        return path, version_main
+        return int(full.split(".")[0])
     except Exception as e:
         raise RuntimeError(f"Failed to get version from {path}: {e}")
 

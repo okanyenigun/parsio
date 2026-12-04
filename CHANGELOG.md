@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `NavigationError`, `SeleniumClient.last_status`, and a `raise_on_http_error`
   option on `SeleniumClient` and `create_client`.
 - All browser use cases can be imported from `parsio.core.browser`.
+- `create_client` accepts `binary_location` and `version_main`.
 - Browser use cases and `SeleniumClient` methods accept the same locator
   strategy names, including Selenium's (`css_selector`, `link_text`, etc.).
 - `parsio.core.html` exports the HTML use cases, `HTMLFetcher` and its
@@ -56,6 +57,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `scrape_paginated_listing` no longer stops after the first page when
   pagination re-renders results without changing the URL, or collects a page
   twice when the URL changes before the content does.
+- Passing only `binary_location` to `SeleniumClient` now reads the version from
+  that executable and no longer requires a standard Chrome installation.
 - `("class", "a b")` locators match elements having both classes instead of
   raising `InvalidSelectorException`.
 - `extract_metadata()` now returns the canonical URL; `canonical` was always

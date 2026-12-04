@@ -10,7 +10,11 @@ from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from typing import Any, Callable, Optional, List, Tuple
 from .decorators import network_error_code, retry_browser
-from .utils import detect_chrome_path_and_version, to_selenium
+from .utils import (
+    detect_chrome_path_and_version,
+    get_chrome_version,
+    to_selenium,
+)
 
 
 class NavigationError(WebDriverException):
@@ -280,13 +284,14 @@ class SeleniumClient:
         options.add_argument("--remote-debugging-port=0")
 
         # Auto-detect Chrome/Canary if not provided
-        if not self._binary_location or not self._version_main:
+        if not self._binary_location:
             detected_path, detected_version = detect_chrome_path_and_version()
-            if not self._binary_location:
-                self._binary_location = detected_path
-                options.binary_location = self._binary_location
+            self._binary_location = detected_path
+            options.binary_location = self._binary_location
             if not self._version_main:
                 self._version_main = detected_version
+        elif not self._version_main:
+            self._version_main = get_chrome_version(self._binary_location)
 
         self._driver = uc.Chrome(
             options=options,

@@ -27,6 +27,8 @@ def create_client(
     timeout: int = 30,
     wait_time: int = 1,
     raise_on_http_error: bool = True,
+    binary_location: Optional[str] = None,
+    version_main: Optional[int] = None,
 ) -> SeleniumClient:
     """
     Create and return a :class:`SeleniumClient` for reuse across multiple use cases.
@@ -40,6 +42,10 @@ def create_client(
     pages instead, for example bot checks that answer 403 or 503 and then reload;
     the status is available as ``client.last_status``.  Network failures raise
     regardless.
+
+    Chrome is located automatically.  Pass ``binary_location`` to use another
+    Chrome or Chromium executable, and ``version_main`` (its major version) if
+    that cannot be read by running it with ``--version``.
 
     When you pass this client as ``driver`` to any use case function, that function
     will not open or close the browser — lifecycle management stays with you::
@@ -57,6 +63,8 @@ def create_client(
         timeout=timeout,
         wait_time=wait_time,
         raise_on_http_error=raise_on_http_error,
+        binary_location=binary_location,
+        version_main=version_main,
     )
 
 
