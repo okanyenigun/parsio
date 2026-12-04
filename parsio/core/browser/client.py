@@ -1,9 +1,13 @@
 import time
 import undetected_chromedriver as uc
+from selenium.common.exceptions import (
+    StaleElementReferenceException,
+    TimeoutException,
+)
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
-from typing import Optional, List, Tuple
+from typing import Any, Callable, Optional, List, Tuple
 from .decorators import retry_browser
 from .utils import detect_chrome_path_and_version
 
@@ -113,8 +117,6 @@ class SeleniumClient:
             WebDriverWait(self._driver, self._wait_time * 10).until(
                 EC.presence_of_element_located((locator, wait_element))
             )
-        else:
-            self._driver.implicitly_wait(self._wait_time * 10)
         return
 
     def find_element(self, by: str, value: str) -> Optional[object]:
@@ -278,12 +280,54 @@ class SeleniumClient:
             EC.presence_of_element_located(locator)
         )
 
+    def wait_until(
+        self, condition: Callable[[], Any], timeout: Optional[float] = None
+    ) -> Any:
+        """
+        Poll *condition* until it returns a truthy value and return that value,
+        or ``False`` if *timeout* seconds pass first.  Missing and stale element
+        errors raised by *condition* count as "not yet".
+
+        *timeout* defaults to ``wait_time * 10`` seconds.
+        """
+        if timeout is None:
+            timeout = self._wait_time * 10
+        wait = WebDriverWait(
+            self._driver,
+            timeout,
+            ignored_exceptions=(StaleElementReferenceException,),
+        )
+        try:
+            return wait.until(lambda _: condition())
+        except TimeoutException:
+            return False
+
+    def find_elements_when_present(
+        self, locator: Tuple[str, str], timeout: Optional[float] = None
+    ) -> List:
+        """Like :meth:`find_elements_by_locator`, but wait for at least one match.
+        Returns an empty list if none appears within *timeout* seconds."""
+        return (
+            self.wait_until(lambda: self.find_elements_by_locator(locator), timeout)
+            or []
+        )
+
+    def find_element_when_present(
+        self, locator: Tuple[str, str], timeout: Optional[float] = None
+    ):
+        """Like :meth:`find_element_by_locator`, but wait for the element to appear.
+        Raises ``NoSuchElementException`` if it does not within *timeout* seconds."""
+        elements = self.find_elements_when_present(locator, timeout)
+        return elements[0] if elements else self.find_element_by_locator(locator)
+
     def find_elements_by_locator(self, locator: Tuple[str, str]) -> List:
-        """Find all elements matching a raw Selenium ``(By, value)`` locator tuple."""
+        """Find all elements matching a raw Selenium ``(By, value)`` locator tuple
+        without waiting."""
         return self._driver.find_elements(*locator)
 
     def find_element_by_locator(self, locator: Tuple[str, str]):
-        """Find a single element matching a raw Selenium ``(By, value)`` locator tuple.
+        """Find a single element matching a raw Selenium ``(By, value)`` locator tuple
+        without waiting.
         Raises ``NoSuchElementException`` when no match is found."""
         return self._driver.find_element(*locator)
 

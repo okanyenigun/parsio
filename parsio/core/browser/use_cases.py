@@ -28,6 +28,10 @@ def create_client(
     """
     Create and return a :class:`SeleniumClient` for reuse across multiple use cases.
 
+    ``wait_time`` is the base delay in seconds applied after navigation.  Use
+    cases wait up to ``wait_time * 10`` seconds for elements they expect to
+    appear; optional fields and end-of-list controls are looked up immediately.
+
     When you pass this client as ``driver`` to any use case function, that function
     will not open or close the browser — lifecycle management stays with you::
 
@@ -56,6 +60,22 @@ def close_client(driver: SeleniumClient) -> None:
             close_client(client)
     """
     driver.close()
+
+
+def _select_option(client: SeleniumClient, element: Any, value: str) -> None:
+    """Select a ``<select>`` option by visible text, falling back to its value
+    attribute.  Waits for options that are populated after the page loads."""
+    select = Select(element)
+
+    def attempt() -> bool:
+        try:
+            select.select_by_visible_text(value)
+        except NoSuchElementException:
+            select.select_by_value(value)
+        return True
+
+    if not client.wait_until(attempt):
+        attempt()  # raises NoSuchElementException
 
 
 def navigate_to_page(
@@ -163,7 +183,7 @@ def click_page_element(
             client.wait_for_element(to_selenium(wait_for), timeout)
 
         try:
-            element = client.find_element_by_locator(to_selenium(element_locator))
+            element = client.find_element_when_present(to_selenium(element_locator))
             element.click()
             time.sleep(wait_after_click)
             return True
@@ -355,7 +375,7 @@ def scrape_cards_from_listing_page(
         if wait_for:
             client.wait_for_element(to_selenium(wait_for), timeout)
 
-        card_elements = client.find_elements_by_locator(to_selenium(card_locator))
+        card_elements = client.find_elements_when_present(to_selenium(card_locator))
         if limit is not None:
             card_elements = card_elements[:limit]
 
@@ -459,6 +479,9 @@ def scrape_infinite_scroll_html(
         client.go_to(url)
         if wait_for:
             client.wait_for_element(to_selenium(wait_for), timeout)
+
+        if scroll_anchor_locator:
+            client.find_elements_when_present(to_selenium(scroll_anchor_locator))
 
         for _ in range(max_scrolls):
             if scroll_anchor_locator:
@@ -632,6 +655,7 @@ def scrape_load_more_listing(
     :param fields: Mapping of ``field_name -> (strategy, value)`` sub-locators
         relative to each item element.
     :param max_clicks: Maximum number of 'load more' clicks before stopping.
+    :param timeout: Maximum seconds to wait for new items after a click.
     :param limit: Stop after collecting this many items. ``None`` means no limit.
     :param driver: Optional existing :class:`SeleniumClient`. When provided the
         browser is not closed after the call.
@@ -644,6 +668,7 @@ def scrape_load_more_listing(
 
         collected: List[Dict[str, Optional[str]]] = []
         processed = 0
+        client.find_elements_when_present(to_selenium(item_locator))
 
         for click_num in range(max_clicks + 1):  # +1: harvest initial state first
             elements = client.find_elements_by_locator(to_selenium(item_locator))
@@ -673,6 +698,14 @@ def scrape_load_more_listing(
                 ElementNotInteractableException,
             ):
                 break  # Button gone or disabled — listing exhausted
+
+            # The next batch may still be loading, possibly with the button hidden.
+            if not client.wait_until(
+                lambda: len(client.find_elements_by_locator(to_selenium(item_locator)))
+                > processed,
+                timeout,
+            ):
+                break  # The click produced no new items — listing exhausted
 
         return collected
     finally:
@@ -737,7 +770,7 @@ def apply_filters_and_scrape_results(
             value: Any = action_def.get("value")
             wait_after: float = float(action_def.get("wait_after", 0.5))
 
-            el = client.find_element_by_locator(to_selenium(locator))
+            el = client.find_element_when_present(to_selenium(locator))
 
             if action == "click":
                 el.click()
@@ -745,11 +778,7 @@ def apply_filters_and_scrape_results(
                 el.clear()
                 el.send_keys(str(value))
             elif action == "select":
-                sel = Select(el)
-                try:
-                    sel.select_by_visible_text(str(value))
-                except NoSuchElementException:
-                    sel.select_by_value(str(value))
+                _select_option(client, el, str(value))
             else:
                 raise ValueError(
                     f"Unknown filter action {action!r}. "
@@ -760,7 +789,7 @@ def apply_filters_and_scrape_results(
                 time.sleep(wait_after)
 
         collected: List[Dict[str, Optional[str]]] = []
-        elements = client.find_elements_by_locator(to_selenium(result_item_locator))
+        elements = client.find_elements_when_present(to_selenium(result_item_locator))
         for el in elements:
             record: Dict[str, Optional[str]] = {}
             for field_name, field_locator in fields.items():
@@ -816,15 +845,15 @@ def login_and_scrape_page(
     try:
         client.go_to(url)
 
-        user_el = client.find_element_by_locator(to_selenium(username_locator))
+        user_el = client.find_element_when_present(to_selenium(username_locator))
         user_el.clear()
         user_el.send_keys(username)
 
-        pwd_el = client.find_element_by_locator(to_selenium(password_locator))
+        pwd_el = client.find_element_when_present(to_selenium(password_locator))
         pwd_el.clear()
         pwd_el.send_keys(password)
 
-        client.find_element_by_locator(to_selenium(submit_locator)).click()
+        client.find_element_when_present(to_selenium(submit_locator)).click()
 
         if wait_for_login_success:
             client.wait_for_element(to_selenium(wait_for_login_success), timeout)
@@ -887,16 +916,12 @@ def submit_form(
             locator = field_locators.get(field_name)
             if locator is None:
                 raise ValueError(f"No locator provided for field {field_name!r}")
-            el = client.find_element_by_locator(to_selenium(locator))
+            el = client.find_element_when_present(to_selenium(locator))
             tag = el.tag_name.lower()
             input_type = (el.get_attribute("type") or "").lower()
 
             if tag == "select":
-                sel = Select(el)
-                try:
-                    sel.select_by_visible_text(str(value))
-                except NoSuchElementException:
-                    sel.select_by_value(str(value))
+                _select_option(client, el, str(value))
             elif input_type in ("checkbox", "radio"):
                 currently_selected = el.is_selected()
                 should_select = bool(value)
@@ -906,7 +931,7 @@ def submit_form(
                 el.clear()
                 el.send_keys(str(value))
 
-        client.find_element_by_locator(to_selenium(submit_locator)).click()
+        client.find_element_when_present(to_selenium(submit_locator)).click()
 
         if success_locator is None:
             return True
@@ -965,12 +990,12 @@ def search_site_and_extract_results(
         if wait_for:
             client.wait_for_element(to_selenium(wait_for), timeout)
 
-        search_el = client.find_element_by_locator(to_selenium(search_input_locator))
+        search_el = client.find_element_when_present(to_selenium(search_input_locator))
         search_el.clear()
         search_el.send_keys(query)
 
         if submit_locator is not None:
-            client.find_element_by_locator(to_selenium(submit_locator)).click()
+            client.find_element_when_present(to_selenium(submit_locator)).click()
         else:
             search_el.send_keys(Keys.RETURN)
 
@@ -979,7 +1004,7 @@ def search_site_and_extract_results(
         else:
             time.sleep(1.5)
 
-        result_elements = client.find_elements_by_locator(
+        result_elements = client.find_elements_when_present(
             to_selenium(result_item_locator)
         )
         if limit is not None:
@@ -1036,7 +1061,7 @@ def scrape_paginated_listing(
         collected: List[Dict[str, Optional[str]]] = []
 
         for _ in range(max_pages):
-            elements = client.find_elements_by_locator(to_selenium(item_locator))
+            elements = client.find_elements_when_present(to_selenium(item_locator))
             for el in elements:
                 record: Dict[str, Optional[str]] = {}
                 for field_name, field_locator in fields.items():
@@ -1164,7 +1189,7 @@ def monitor_page_for_change(
         current_value: Optional[str] = None
         found = False
         try:
-            el = client.find_element_by_locator(to_selenium(target_locator))
+            el = client.find_element_when_present(to_selenium(target_locator))
             found = True
             if attribute:
                 current_value = el.get_attribute(attribute)
@@ -1223,9 +1248,18 @@ def extract_from_modal_workflow(
         if wait_for:
             client.wait_for_element(to_selenium(wait_for), timeout)
 
-        client.find_element_by_locator(to_selenium(trigger_locator)).click()
+        client.find_element_when_present(to_selenium(trigger_locator)).click()
         client.wait_for_element(to_selenium(modal_locator), timeout)
         modal_el = client.find_element_by_locator(to_selenium(modal_locator))
+
+        # The modal's content may load after its container; wait for any field.
+        if fields:
+            client.wait_until(
+                lambda: any(
+                    modal_el.find_elements(*to_selenium(field_locator))
+                    for field_locator in fields.values()
+                )
+            )
 
         record: Dict[str, Optional[str]] = {}
         for field_name, field_locator in fields.items():

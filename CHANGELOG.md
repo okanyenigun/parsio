@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `SeleniumClient.wait_until`, `find_element_when_present` and
+  `find_elements_when_present` for explicit waits.
+
+### Changed
+
+- `SeleniumClient.go_to` no longer sets a Selenium implicit wait, so
+  `find_element`, `find_elements` and their `*_by_locator` variants now return
+  immediately. Use the new methods or `wait_for_element` where waiting is needed.
+- `scrape_load_more_listing` waits up to `timeout` seconds for new items after
+  each click and stops when none appear.
+
 ### Fixed
 
 - `HTMLFetcher` no longer advertises brotli support when no brotli decoder is
@@ -18,6 +31,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Windows-1252 is the fallback.
 - `HTMLFetcher.fetch()` no longer raises `RuntimeError` for XHTML responses
   without a charset, or `LookupError` for unrecognised charset names.
+- Missing optional fields and end-of-list checks in browser use cases no longer
+  block for 10 seconds each, and `submit_form` no longer overruns its `timeout`
+  while waiting for `success_locator`.
+- `scrape_load_more_listing` no longer loses a slow-loading batch when the
+  button is removed while it loads.
 
 ## [0.0.2] - 2026-08-14
 
