@@ -4,10 +4,10 @@ import asyncio
 import hashlib
 import mimetypes
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Optional, Sequence, Union
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import aiofiles
 import aiohttp
@@ -75,11 +75,14 @@ def _safe_filename(url: str, content_type: Optional[str] = None) -> str:
     return f"{clean_stem}_{short_hash}{suffix}"
 
 
-def _resolve_url(src: str) -> Optional[str]:
-    """Return the URL only if it is an absolute HTTP/HTTPS URL, else None."""
-    if not src or src.startswith("data:"):
+def _resolve_url(src: str, base_url: Optional[str] = None) -> Optional[str]:
+    """Return *src*, resolved against *base_url* if given, when the result is an
+    absolute HTTP/HTTPS URL, else None."""
+    if not src or not src.strip() or src.startswith("data:"):
         return None
     try:
+        if base_url:
+            src = urljoin(base_url, src)
         scheme = urlparse(src).scheme.lower()
         return src if scheme in _ALLOWED_SCHEMES else None
     except Exception:
@@ -207,6 +210,7 @@ async def download_images(
     timeout_s: int = _DEFAULT_TIMEOUT_S,
     max_image_bytes: int = _DEFAULT_MAX_IMAGE_BYTES,
     user_agent: str = _DEFAULT_USER_AGENT,
+    base_url: Optional[str] = None,
 ) -> list[ImageDownloadResult]:
     """
     Download a list of image URLs to *output_folder* concurrently.
@@ -217,14 +221,26 @@ async def download_images(
     :param timeout_s: Per-image request timeout in seconds.
     :param max_image_bytes: Hard cap on individual image size (default 50 MB).
     :param user_agent: User-Agent header used for requests.
-    :return: A list of :class:`ImageDownloadResult`, one per input URL.
+    :param base_url: URL of the page the images come from, used to resolve
+        relative URLs.
+    :return: A list of :class:`ImageDownloadResult`, one per input URL and in the
+        same order.  ``url`` is the input as given.  Inputs that are not HTTP(S)
+        URLs, such as ``data:`` URLs or relative URLs without *base_url*, are not
+        downloaded and have ``success=False``.
     """
     if isinstance(urls, str):
         urls = [urls]
 
-    image_urls = [u for u in ((_resolve_url(u) for u in urls)) if u]
-    if not image_urls:
-        return []
+    targets = [(url, _resolve_url(url, base_url)) for url in urls]
+    results = [
+        ImageDownloadResult(
+            url=url, success=False, error="skipped: not an absolute http(s) URL"
+        )
+        for url, _ in targets
+    ]
+    pending = [(index, target) for index, (_, target) in enumerate(targets) if target]
+    if not pending:
+        return results
 
     folder = Path(output_folder)
     folder.mkdir(parents=True, exist_ok=True)
@@ -240,7 +256,13 @@ async def download_images(
         connector=connector, headers=session_headers
     ) as session:
         tasks = [
-            _download_image(session, url, folder, semaphore, timeout_s, max_image_bytes)
-            for url in image_urls
+            _download_image(
+                session, target, folder, semaphore, timeout_s, max_image_bytes
+            )
+            for _, target in pending
         ]
-        return list(await asyncio.gather(*tasks))
+        downloaded = await asyncio.gather(*tasks)
+
+    for (index, _), result in zip(pending, downloaded):
+        results[index] = replace(result, url=targets[index][0])
+    return results

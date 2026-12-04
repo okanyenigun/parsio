@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   option on `SeleniumClient` and `create_client`.
 - All browser use cases can be imported from `parsio.core.browser`.
 - `create_client` accepts `binary_location` and `version_main`.
+- `download_images` accepts a `base_url` for resolving relative image URLs.
 - Browser use cases and `SeleniumClient` methods accept the same locator
   strategy names, including Selenium's (`css_selector`, `link_text`, etc.).
 - `parsio.core.html` exports the HTML use cases, `HTMLFetcher` and its
@@ -32,6 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `submit_form` returns `None` instead of `True` when no
   `success_locator` is given, because success is not verified. Code that treats
   the result as a boolean should pass a `success_locator`.
+- **Breaking:** `download_images` returns one result per input URL, in order.
+  Inputs it cannot download, such as relative or `data:` URLs, are now reported
+  with `success=False` instead of being left out.
 - **Breaking:** `SeleniumClient.go_to`, and so every browser use case, raises
   `NavigationError` on HTTP 4xx/5xx responses and browser error pages. Pass a
   client created with `raise_on_http_error=False` to keep working with HTTP
