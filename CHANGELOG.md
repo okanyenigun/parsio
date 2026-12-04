@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each click and stops when none appear.
 - `scrape_paginated_listing` waits up to `timeout` seconds for the next page
   after each click, and stops early when the next-page control is disabled.
+- **Breaking:** `submit_form` returns `None` instead of `True` when no
+  `success_locator` is given, because success is not verified. Code that treats
+  the result as a boolean should pass a `success_locator`.
 
 ### Fixed
 

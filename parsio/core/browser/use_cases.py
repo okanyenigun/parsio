@@ -885,11 +885,10 @@ def submit_form(
     headless: bool = True,
     timeout: int = 20,
     driver: Optional[SeleniumClient] = None,
-) -> bool:
+) -> Optional[bool]:
     """
     Open a form page, fill fields, submit the form, optionally verify success,
-    and close the browser.  Returns ``True`` when the success indicator is found
-    (or when no ``success_locator`` is given), ``False`` otherwise.
+    and close the browser.
 
     Supported input types are detected automatically:
 
@@ -903,9 +902,14 @@ def submit_form(
         Keys must match those in ``field_values``.
     :param submit_locator: ``(strategy, value)`` locator for the submit button.
     :param success_locator: Optional ``(strategy, value)`` locator to wait for
-        after submission.  Its presence is used as the success signal.
+        after submission.  Its presence is used as the success signal, so pick an
+        element that only appears once the submission has succeeded.  Without it
+        the outcome is not checked.
     :param driver: Optional existing :class:`SeleniumClient`. When provided the
         browser is not closed after the call.
+    :returns: ``True`` if ``success_locator`` appeared within *timeout* seconds,
+        ``False`` if it did not, or ``None`` if no ``success_locator`` was given
+        (the form was submitted but success was not verified).
     """
     client, owned = resolve_client(driver, headless, timeout)
     try:
@@ -935,7 +939,7 @@ def submit_form(
         client.find_element_when_present(to_selenium(submit_locator)).click()
 
         if success_locator is None:
-            return True
+            return None  # Submitted, but there is nothing to verify against
 
         try:
             client.wait_for_element(to_selenium(success_locator), timeout)
