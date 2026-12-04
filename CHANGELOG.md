@@ -16,8 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `SeleniumClient.go_to` no longer sets a Selenium implicit wait, so
-  `find_element`, `find_elements` and their `*_by_locator` variants now return
+- **Breaking:** `SeleniumClient.go_to` no longer sets a Selenium implicit wait,
+  so `find_element`, `find_elements` and their `*_by_locator` variants now return
   immediately. Use the new methods or `wait_for_element` where waiting is needed.
 - `scrape_load_more_listing` waits up to `timeout` seconds for new items after
   each click and stops when none appear.
