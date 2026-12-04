@@ -7,8 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.3] - 2026-12-04
+
 ### Added
 
+- Support for Python 3.13 and 3.14.
+- `parsio.__version__`.
+- The HTML use cases accept a `url` keyword argument and fetch the page when
+  `html` is not given. Link extraction resolves relative links against it.
+- The HTML use cases accept the `HTMLFetcher` settings (`timeout`, `user_agent`,
+  `default_headers`, etc.) as keyword arguments, typed by `FetcherOptions`.
+- `HTMLFetcher.fetch_with_url`, which also returns the URL after redirects.
+- Everything exported by `parsio.core.html` and `parsio.core.browser` can also
+  be imported from `parsio.core`.
 - `SeleniumClient.wait_until`, `find_element_when_present` and
   `find_elements_when_present` for explicit waits.
 - `NavigationError`, `SeleniumClient.last_status`, and a `raise_on_http_error`
@@ -39,6 +50,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `extract_form_fields` returns `options` of a `<select>` as a list
   of `{"value", "label"}` dictionaries (empty if there are none) instead of a
   comma-separated string of values.
+- **Breaking:** the HTML use cases raise `ValueError` when neither `html` nor
+  `url` is given. Passing `None` as `html` used to return an empty result.
 - **Breaking:** `SeleniumClient.go_to`, and so every browser use case, raises
   `NavigationError` on HTTP 4xx/5xx responses and browser error pages. Pass a
   client created with `raise_on_http_error=False` to keep working with HTTP
@@ -47,6 +60,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `parsio` can be imported on Python 3.12 and newer. `undetected-chromedriver`
+  needs `distutils`, which Python 3.12 removed, so `setuptools` is now installed
+  on those versions to provide it.
 - `HTMLFetcher` no longer advertises brotli support when no brotli decoder is
   installed. Servers that honoured the header caused `fetch()` to silently return
   compressed binary data instead of HTML.
@@ -103,6 +119,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Selenium-based browser client, retry decorator, and browser use cases.
 - MIT license.
 
-[Unreleased]: https://github.com/okanyenigun/parsio/compare/465ba46...HEAD
+[Unreleased]: https://github.com/okanyenigun/parsio/compare/v0.0.3...HEAD
+[0.0.3]: https://github.com/okanyenigun/parsio/compare/465ba46...v0.0.3
 [0.0.2]: https://github.com/okanyenigun/parsio/compare/664a667...465ba46
 [0.0.1]: https://github.com/okanyenigun/parsio/commit/664a667

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "parsio"
-version = "0.0.2"
+dynamic = ["version"]
 description = "All in one web scraping solution"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -20,6 +20,8 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Internet :: WWW/HTTP",
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
@@ -29,9 +31,41 @@ dependencies = [
     "beautifulsoup4>=4.14.3",
     "requests>=2.33.1",
     "selenium>=4.41.0",
+    # undetected-chromedriver imports distutils, which Python 3.12 removed;
+    # setuptools provides a replacement.
+    "setuptools>=69; python_version >= '3.12'",
     "undetected-chromedriver>=3.5.5",
 ]
 
 [project.urls]
 Homepage = "https://github.com/okanyenigun/parsio"
 Repository = "https://github.com/okanyenigun/parsio"
+Changelog = "https://github.com/okanyenigun/parsio/blob/master/CHANGELOG.md"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2",
+    "ruff==0.17.6",
+]
+
+[tool.hatch.version]
+path = "parsio/__init__.py"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers"]
+filterwarnings = [
+    # Raised inside undetected-chromedriver.
+    "ignore:The distutils package is deprecated:DeprecationWarning",
+    "ignore:'locale.getdefaultlocale' is deprecated:DeprecationWarning",
+    "ignore:distutils Version classes are deprecated:DeprecationWarning",
+]
+markers = [
+    "browser: starts Google Chrome; skipped when Chrome is not installed",
+]
+
+[tool.ruff.lint]
+ignore = ["UP035", "I001", "UP045", "UP006", "RUF022", "BLE001", "S112", "S110"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
