@@ -382,9 +382,7 @@ def extract_metadata(html: str) -> Dict[str, Optional[str]]:
         elif name in metadata:
             metadata[name] = content
 
-    canonical = soup.find(
-        "link", rel=lambda r: isinstance(r, list) and "canonical" in r
-    )
+    canonical = soup.select_one('link[rel~="canonical" i]')
     if canonical:
         metadata["canonical"] = (canonical.get("href") or "").strip() or None
 

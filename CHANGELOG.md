@@ -51,6 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `scrape_paginated_listing` no longer stops after the first page when
   pagination re-renders results without changing the URL, or collects a page
   twice when the URL changes before the content does.
+- `extract_metadata()` now returns the canonical URL; `canonical` was always
+  `None`.
 - Browser navigation no longer returns the content of 404, certificate error or
   redirect loop pages as if it had succeeded.
 
