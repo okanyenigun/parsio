@@ -1,3 +1,5 @@
+import os
+import signal
 import time
 import undetected_chromedriver as uc
 from selenium.common.exceptions import (
@@ -79,29 +81,7 @@ class SeleniumClient:
                 self._driver.quit()
             except Exception as e:
                 print(f"[INFO] Error closing driver: {e}")
-                # Force kill Chrome processes if quit fails
-                try:
-                    import psutil
-
-                    for proc in psutil.process_iter(["pid", "name", "cmdline"]):
-                        try:
-                            cmdline = proc.info.get("cmdline", [])
-                            if cmdline and any(
-                                "chrome" in str(arg).lower() for arg in cmdline
-                            ):
-                                if any(
-                                    "chromedriver" in str(arg).lower()
-                                    or "undetected" in str(arg).lower()
-                                    for arg in cmdline
-                                ):
-                                    proc.kill()
-                                    print(
-                                        f"[INFO] Killed orphaned Chrome process: {proc.info['pid']}"
-                                    )
-                        except (psutil.NoSuchProcess, psutil.AccessDenied):
-                            pass
-                except ImportError:
-                    print("[WARN] psutil not available for process cleanup")
+                self._kill_own_processes()
             finally:
                 self._driver = None
 
@@ -240,6 +220,25 @@ class SeleniumClient:
             pass
 
     ######## Internal Methods ########
+
+    def _kill_own_processes(self) -> None:
+        """Force-kill the chromedriver and browser behind this client's driver,
+        leaving other browsers on the machine alone."""
+        service = getattr(self._driver, "service", None)
+        chromedriver = getattr(service, "process", None)
+        if chromedriver is not None:
+            try:
+                chromedriver.kill()
+            except OSError:
+                pass
+
+        browser_pid = getattr(self._driver, "browser_pid", None)
+        if isinstance(browser_pid, int) and browser_pid > 0:
+            try:
+                # Windows has no SIGKILL; SIGTERM terminates the process there.
+                os.kill(browser_pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+            except OSError:
+                pass  # Already gone
 
     def _initialize_driver(self):
         options = uc.ChromeOptions()

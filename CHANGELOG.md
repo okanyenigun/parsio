@@ -73,6 +73,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   raising `InvalidSelectorException`.
 - `extract_form_fields` reports `<button>` types as `submit`, `button` or
   `reset` instead of always `button`.
+- If `driver.quit()` fails, `SeleniumClient.close()` now kills the chromedriver
+  and browser of that client without needing `psutil`. The previous fallback
+  required the undeclared `psutil` package and, with it installed, could kill
+  the browsers of other clients.
 - `extract_metadata()` now returns the canonical URL; `canonical` was always
   `None`.
 - `SeleniumClient.go_to` no longer retries bad arguments (unsupported `wait_by`,
