@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `find_elements_when_present` for explicit waits.
 - `NavigationError`, `SeleniumClient.last_status`, and a `raise_on_http_error`
   option on `SeleniumClient` and `create_client`.
+- All browser use cases can be imported from `parsio.core.browser`.
+- `parsio.core.html` exports the HTML use cases, `HTMLFetcher` and its
+  exceptions, `download_images` and `ImageDownloadResult`.
 
 ### Changed
 
