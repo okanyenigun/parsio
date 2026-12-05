@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.4] - 2026-12-05
+
+### Added
+
+- `scrape_scrolled_page_html` browser use case, which scrolls down one screen
+  height a given number of times and returns the page HTML. Its run time
+  doesn't depend on the page's length, unlike `scrape_infinite_scroll_html`.
+
 ## [0.0.3] - 2026-12-04
 
 ### Added
@@ -119,7 +127,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Selenium-based browser client, retry decorator, and browser use cases.
 - MIT license.
 
-[Unreleased]: https://github.com/okanyenigun/parsio/compare/v0.0.3...HEAD
+[Unreleased]: https://github.com/okanyenigun/parsio/compare/v0.0.4...HEAD
+[0.0.4]: https://github.com/okanyenigun/parsio/compare/v0.0.3...v0.0.4
 [0.0.3]: https://github.com/okanyenigun/parsio/compare/465ba46...v0.0.3
 [0.0.2]: https://github.com/okanyenigun/parsio/compare/664a667...465ba46
 [0.0.1]: https://github.com/okanyenigun/parsio/commit/664a667
