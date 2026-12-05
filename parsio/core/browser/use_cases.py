@@ -645,6 +645,60 @@ def scrape_infinite_scroll_attributes(
     return extract_attributes(html, tag=tag, attribute=attribute)
 
 
+def scrape_scrolled_page_html(
+    url: str,
+    scrolls: int = 3,
+    pause_seconds: float = 1.0,
+    wait_for: Optional[Locator] = None,
+    headless: bool = True,
+    timeout: int = 15,
+    driver: Optional[SeleniumClient] = None,
+) -> str:
+    """
+    Open a page, scroll down one screen height *scrolls* times, and return the
+    page HTML.
+
+    Unlike :func:`scrape_infinite_scroll_html`, which sweeps to the bottom of the
+    page on every scroll, this scrolls a fixed distance, so the time taken
+    depends only on *scrolls* and *pause_seconds*, not on the page's length::
+
+        html = scrape_scrolled_page_html(url, scrolls=2, driver=driver)
+
+    Scrolling stops early once the page no longer moves, at the bottom of a page
+    that loads nothing more.  Pages that scroll an inner element rather than the
+    window do not move.
+
+    :param scrolls: How many times to scroll down by the height of the window.
+    :param pause_seconds: Seconds to wait after each scroll, for content to load.
+    :param wait_for: Optional ``(strategy, value)`` locator to wait for before
+        scrolling.
+    :param driver: Optional existing :class:`SeleniumClient`. When provided the
+        browser is not closed after the call.
+    :return: Page HTML after scrolling.
+    """
+    client, owned = resolve_client(driver, headless, timeout)
+    try:
+        client.go_to(url)
+        if wait_for:
+            client.wait_for_element(to_selenium(wait_for), timeout)
+
+        for _ in range(scrolls):
+            moved = client.execute_script(
+                "const y = window.scrollY;"
+                # "instant" overrides CSS smooth scrolling, so scrollY is current.
+                " window.scrollBy({top: window.innerHeight, behavior: 'instant'});"
+                " return window.scrollY > y;"
+            )
+            if not moved:
+                break
+            time.sleep(pause_seconds)
+
+        return client.page_source
+    finally:
+        if owned:
+            client.close()
+
+
 def scrape_load_more_listing(
     url: str,
     load_more_locator: Locator,
