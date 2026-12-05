@@ -310,3 +310,63 @@ def test_pagination_max_pages_stops_without_waiting(client, site):
 
 def test_pagination_limit(client, site):
     assert paginate(client, site, "/gone", limit=3) == ALL[:3]
+
+
+# --- scrolling a fixed number of screens ----------------------------------------------
+
+# Heights are set from the window height, so the tests work at any window size.
+TALL = doc("", "document.body.style.height = (window.innerHeight * 20) + 'px';")
+SCROLL_PAGES = {
+    "/tall": TALL,
+    "/smooth": TALL.replace("<body>", "<body><style>html { scroll-behavior: smooth }</style>"),
+    "/short": doc("", "document.body.style.height = (window.innerHeight * 2) + 'px';"),
+    # Like the infinite scroll pages in the bug report: more content near the bottom.
+    "/lazy": doc(
+        '<div id="feed"></div>',
+        "const add = () => { const d = document.createElement('div');"
+        " d.style.height = (window.innerHeight * 2) + 'px'; d.className = 'batch';"
+        " feed.appendChild(d); };"
+        " add(); window.addEventListener('scroll', () => {"
+        " if (window.innerHeight + window.scrollY > document.body.scrollHeight - 50) add(); });",
+    ),
+}
+
+
+@pytest.fixture(scope="module")
+def scroll_site(make_site):
+    return make_site(SCROLL_PAGES)
+
+
+def scroll_position(client):
+    return client.execute_script("return [window.scrollY, window.innerHeight];")
+
+
+@pytest.mark.parametrize("path", ["/tall", "/smooth"])
+def test_scrolled_page_moves_one_screen_per_scroll(client, scroll_site, path):
+    started = time.monotonic()
+    uc.scrape_scrolled_page_html(scroll_site.url(path), scrolls=2, pause_seconds=0.5, driver=client)
+    elapsed = time.monotonic() - started
+    y, screen = scroll_position(client)
+    assert y == 2 * screen
+    assert elapsed < 1.0 + 5  # two pauses, plus page load
+
+
+def test_scrolled_page_with_no_scrolls(client, scroll_site):
+    uc.scrape_scrolled_page_html(scroll_site.url("/tall"), scrolls=0, driver=client)
+    assert scroll_position(client)[0] == 0
+
+
+def test_scrolled_page_stops_at_the_bottom(client, scroll_site):
+    started = time.monotonic()
+    uc.scrape_scrolled_page_html(scroll_site.url("/short"), scrolls=50, pause_seconds=0.5, driver=client)
+    y = scroll_position(client)[0]
+    bottom = client.execute_script(
+        "return document.documentElement.scrollHeight - window.innerHeight;"
+    )
+    assert y == bottom
+    assert time.monotonic() - started < 25 * 0.5
+
+
+def test_scrolled_page_returns_content_loaded_by_scrolling(client, scroll_site):
+    html = uc.scrape_scrolled_page_html(scroll_site.url("/lazy"), scrolls=3, pause_seconds=0.3, driver=client)
+    assert html.count('class="batch"') > 1
