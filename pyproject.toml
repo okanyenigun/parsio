@@ -35,6 +35,8 @@ dependencies = [
     # setuptools provides a replacement.
     "setuptools>=69; python_version >= '3.12'",
     "undetected-chromedriver>=3.5.5",
+    # Retry(retry_after_max=...) first appeared in 2.6.3.
+    "urllib3>=2.6.3",
 ]
 
 [project.urls]

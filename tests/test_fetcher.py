@@ -1,5 +1,7 @@
 """HTMLFetcher against a local server."""
 
+import time
+
 import pytest
 import requests
 
@@ -160,6 +162,15 @@ def test_retries_on_server_errors(make_site, retries, requests_made):
     with HTMLFetcher(max_retries=retries, backoff_factor=0) as fetcher, pytest.raises(FetchError, match="503"):
         fetcher.fetch(site.url("/busy"))
     assert len(site.requests) == requests_made
+
+
+def test_retry_after_wait_is_capped(make_site):
+    site = make_site({"/busy": Page(b"busy", status=503, headers={"Retry-After": "3600"})})
+    with HTMLFetcher(max_retries=1, max_retry_after=0.2) as fetcher, pytest.raises(FetchError, match="503"):
+        started = time.monotonic()
+        fetcher.fetch(site.url("/busy"))
+    assert time.monotonic() - started < 2
+    assert len(site.requests) == 2
 
 
 def test_redirect_settings(site):

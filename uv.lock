@@ -575,6 +575,7 @@ dependencies = [
     { name = "selenium" },
     { name = "setuptools", marker = "python_full_version >= '3.12'" },
     { name = "undetected-chromedriver" },
+    { name = "urllib3" },
 ]
 
 [package.dev-dependencies]
@@ -592,6 +593,7 @@ requires-dist = [
     { name = "selenium", specifier = ">=4.41.0" },
     { name = "setuptools", marker = "python_full_version >= '3.12'", specifier = ">=69" },
     { name = "undetected-chromedriver", specifier = ">=3.5.5" },
+    { name = "urllib3", specifier = ">=2.6.3" },
 ]
 
 [package.metadata.requires-dev]
