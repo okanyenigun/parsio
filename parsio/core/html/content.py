@@ -41,6 +41,7 @@ class FetcherOptions(TypedDict, total=False):
     timeout: tuple[int, int]
     max_retries: int
     backoff_factor: float
+    max_retry_after: float
     max_content_bytes: int
     user_agent: str
     default_headers: Optional[dict[str, str]]
@@ -80,6 +81,7 @@ class HTMLFetcher:
         timeout: tuple[int, int] = (10, 30),
         max_retries: int = 3,
         backoff_factor: float = 0.5,
+        max_retry_after: float = 10,
         max_content_bytes: int = 10 * 1024 * 1024,
         user_agent: str = "Mozilla/5.0 (compatible; Parsio/1.0; +https://github.com/parsio)",
         default_headers: Optional[dict[str, str]] = None,
@@ -94,6 +96,10 @@ class HTMLFetcher:
         :param timeout: (connect_timeout, read_timeout) in seconds.
         :param max_retries: Retry attempts on transient failures.
         :param backoff_factor: Exponential back-off multiplier between retries.
+        :param max_retry_after: The most seconds to wait before a retry that the
+            server asked for with a ``Retry-After`` header. A longer wait is cut
+            to this: without it a server can hold the request for hours (urllib3's
+            own limit is 6 hours), and a request in a thread can't be stopped.
         :param max_content_bytes: Hard cap on response body size (default 10 MB).
         :param user_agent: User-Agent header sent with every request.
         :param default_headers: Extra headers merged into every request.
@@ -109,6 +115,7 @@ class HTMLFetcher:
         self.timeout = timeout
         self.max_retries = max_retries
         self.backoff_factor = backoff_factor
+        self.max_retry_after = max_retry_after
         self.max_content_bytes = max_content_bytes
         self.user_agent = user_agent
         self.default_headers = default_headers or {}
@@ -233,6 +240,7 @@ class HTMLFetcher:
             allowed_methods={"GET"},
             raise_on_status=False,
             respect_retry_after_header=True,
+            retry_after_max=self.max_retry_after,
         )
         adapter = HTTPAdapter(max_retries=retry)
         session = requests.Session()

@@ -16,6 +16,11 @@ _BROWSER_ERRORS = (WebDriverException, HTTPError, ConnectionError, TimeoutError)
 _INPUT_ERRORS = (InvalidArgumentException, InvalidSelectorException)
 
 
+class BrowserCrashed(Exception):
+    """Raised by :func:`retry_browser` when the driver died and the call is not
+    retried.  The dead driver has been discarded; ``__cause__`` is the error."""
+
+
 def network_error_code(exc: BaseException) -> Optional[str]:
     """Return Chrome's ``net::ERR_*`` code if *exc* is a WebDriver error that
     carries one."""
@@ -47,6 +52,12 @@ def retry_browser(max_retries: int = 3, enable_progressive: bool = True):
     Network errors get the normal retries only, since refreshing or restarting
     the browser does not help with them.
 
+    When the driver process has died (the instance's ``_driver_has_died`` says
+    so), the session cannot be retried or refreshed. The driver is discarded,
+    and unless ``_retry_after_crash`` is false, a new browser is started for one
+    more attempt. If that crashes too, or retrying is off, :class:`BrowserCrashed`
+    is raised.
+
     Args:
         max_retries: Maximum number of retry attempts per strategy
         enable_progressive: Enable progressive fallback (refresh -> reset)
@@ -56,12 +67,13 @@ def retry_browser(max_retries: int = 3, enable_progressive: bool = True):
         @wraps(func)
         def wrapper(self, *args, **kwargs) -> Any:
             last_exception = None
+            crashed = False
 
-            def attempt_phase(label: str):
+            def attempt_phase(label: str, attempts: int = max_retries):
                 """Return ``(True, result)`` on success, ``(False, None)`` once
-                the attempts are used up."""
-                nonlocal last_exception
-                for attempt in range(max_retries):
+                the attempts are used up or the driver has died."""
+                nonlocal last_exception, crashed
+                for attempt in range(attempts):
                     try:
                         return True, func(self, *args, **kwargs)
                     except Exception as e:
@@ -69,14 +81,37 @@ def retry_browser(max_retries: int = 3, enable_progressive: bool = True):
                             raise
                         print(f"[WARN] Attempt {attempt + 1}{label} failed: {e}")
                         last_exception = e
-                        if attempt < max_retries - 1:
+                        has_died = getattr(self, "_driver_has_died", None)
+                        if has_died is not None and has_died(e):
+                            crashed = True
+                            return False, None  # the session is gone for good
+                        if attempt < attempts - 1:
                             time.sleep(self._wait_time * (attempt + 1))
                 return False, None
+
+            def after_crash() -> Any:
+                """Discard the dead driver and, if allowed, try once more in a
+                new browser."""
+                nonlocal crashed
+                self._discard_driver()
+                if getattr(self, "_retry_after_crash", True):
+                    print("[WARN] The browser crashed; trying once more in a new one")
+                    crashed = False
+                    self._initialize_driver()
+                    succeeded, result = attempt_phase(" in a new browser", 1)
+                    if succeeded:
+                        return result
+                    if not crashed:
+                        raise last_exception
+                    self._discard_driver()
+                raise BrowserCrashed() from last_exception
 
             # Phase 1: Normal retries
             succeeded, result = attempt_phase("")
             if succeeded:
                 return result
+            if crashed:
+                return after_crash()
 
             if not enable_progressive or network_error_code(last_exception):
                 raise last_exception
@@ -100,6 +135,8 @@ def retry_browser(max_retries: int = 3, enable_progressive: bool = True):
                 succeeded, result = attempt_phase(label)
                 if succeeded:
                     return result
+                if crashed:
+                    return after_crash()
 
             raise last_exception
 

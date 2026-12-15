@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.5] - 2026-12-15
+
+### Added
+
+- A `retry_after_crash` option on `create_client` and `SeleniumClient`. Set it
+  to `False` to raise `NavigationError` as soon as a page crashes the browser,
+  instead of trying the page once more in a new browser.
+
+- A `max_retry_after` option on `HTMLFetcher` and the fetcher options of the
+  HTML use cases (default 10 seconds): the most a retry waits when the server
+  asks for it with a `Retry-After` header.
+
+### Fixed
+
+- A server answering 429 or 503 with a long `Retry-After` no longer holds a
+  fetch for hours. The wait was limited only by urllib3's 6 hours, so a
+  thread fetching such a page kept its process from exiting.
+- When a page crashes chromedriver, `SeleniumClient.go_to` (and so every browser
+  use case) no longer retries and refreshes the dead session, and no longer
+  leaves the client holding it. It tries the page once more in a new browser,
+  then raises `NavigationError` instead of a urllib3 `MaxRetryError`, and the
+  next call starts a new browser. In a simulated crash this cut the time spent
+  on a crashing page from 17 s to 7 s, and the next page no longer fails.
+
+### Changed
+
+- Requires `urllib3>=2.6.3`, the first release with `Retry(retry_after_max=...)`.
+
 ## [0.0.4] - 2026-12-05
 
 ### Added
@@ -127,7 +155,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Selenium-based browser client, retry decorator, and browser use cases.
 - MIT license.
 
-[Unreleased]: https://github.com/okanyenigun/parsio/compare/v0.0.4...HEAD
+[Unreleased]: https://github.com/okanyenigun/parsio/compare/v0.0.5...HEAD
+[0.0.5]: https://github.com/okanyenigun/parsio/compare/v0.0.4...v0.0.5
 [0.0.4]: https://github.com/okanyenigun/parsio/compare/v0.0.3...v0.0.4
 [0.0.3]: https://github.com/okanyenigun/parsio/compare/465ba46...v0.0.3
 [0.0.2]: https://github.com/okanyenigun/parsio/compare/664a667...465ba46

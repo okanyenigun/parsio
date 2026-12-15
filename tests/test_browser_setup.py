@@ -1,14 +1,19 @@
 """Locators, Chrome detection and client setup; no browser is started."""
 
 import os
+import subprocess
+import sys
 from unittest import mock
 
 import pytest
+from selenium.common.exceptions import WebDriverException
 from selenium.webdriver.common.by import By
+from urllib3.exceptions import ProtocolError
 
 from parsio.core.browser import client as client_module
 from parsio.core.browser import create_client, utils
 from parsio.core.browser.client import SeleniumClient
+from parsio.core.browser.decorators import BrowserCrashed, retry_browser
 
 # --- locators --------------------------------------------------------------------
 
@@ -191,3 +196,91 @@ def test_close_survives_a_failing_quit(attributes):
         client.close()
     assert client._driver is None
     assert all(call.args[0] > 0 for call in patched.call_args_list)
+
+
+# --- retries after the driver died ---------------------------------------------------
+
+
+class FakeClient:
+    """Just enough of SeleniumClient for retry_browser."""
+
+    _wait_time = 0
+
+    def __init__(self, failures, died=True, retry_after_crash=True):
+        self.failures, self.died, self._retry_after_crash = failures, died, retry_after_crash
+        self.calls, self.events = 0, []
+
+    @retry_browser(max_retries=3)
+    def load(self):
+        self.calls += 1
+        if self.calls <= self.failures:
+            raise ProtocolError("Connection aborted.")
+        return "page"
+
+    def _driver_has_died(self, error):
+        return self.died
+
+    def _discard_driver(self):
+        self.events.append("discard")
+
+    def _initialize_driver(self):
+        self.events.append("start")
+
+    def _store_current_url(self):
+        pass
+
+    def _refresh_and_restore(self):
+        self.events.append("refresh")
+
+    def _reset_and_restore(self, url):
+        self.events.append("reset")
+
+    def _get_stored_url(self):
+        return None
+
+
+def test_crash_is_retried_once_in_a_new_browser():
+    fake = FakeClient(failures=1)
+    assert fake.load() == "page"
+    assert (fake.calls, fake.events) == (2, ["discard", "start"])
+
+
+def test_second_crash_raises():
+    fake = FakeClient(failures=99)
+    with pytest.raises(BrowserCrashed) as raised:
+        fake.load()
+    assert isinstance(raised.value.__cause__, ProtocolError)
+    assert (fake.calls, fake.events) == (2, ["discard", "start", "discard"])
+
+
+def test_crash_without_retry_raises_at_once():
+    fake = FakeClient(failures=99, retry_after_crash=False)
+    with pytest.raises(BrowserCrashed):
+        fake.load()
+    assert (fake.calls, fake.events) == (1, ["discard"])
+
+
+def test_errors_from_a_live_driver_keep_the_progressive_retries():
+    fake = FakeClient(failures=99, died=False)
+    with pytest.raises(ProtocolError):
+        fake.load()
+    assert (fake.calls, fake.events) == (9, ["refresh", "reset"])
+
+
+def test_driver_has_died():
+    def client_with(process):
+        client = SeleniumClient(driver=mock.Mock(spec=["service", "quit"]))
+        client._driver.service = mock.Mock(process=process)
+        return client
+
+    finished = subprocess.Popen([sys.executable, "-c", "pass"])
+    finished.wait()
+    running = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        assert client_with(finished)._driver_has_died(ProtocolError("gone"))
+        assert not client_with(finished)._driver_has_died(WebDriverException("answered"))
+        assert not client_with(running)._driver_has_died(ProtocolError("gone"))
+        assert not client_with(None)._driver_has_died(ProtocolError("gone"))
+    finally:
+        running.kill()
+        running.wait()
