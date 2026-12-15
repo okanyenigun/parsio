@@ -1,5 +1,6 @@
 import os
 import signal
+import subprocess
 import time
 import undetected_chromedriver as uc
 from selenium.common.exceptions import (
@@ -10,7 +11,7 @@ from selenium.common.exceptions import (
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from typing import Any, Callable, Optional, List, Tuple
-from .decorators import network_error_code, retry_browser
+from .decorators import BrowserCrashed, network_error_code, retry_browser
 from .utils import (
     detect_chrome_path_and_version,
     get_chrome_version,
@@ -44,8 +45,10 @@ class SeleniumClient:
         binary_location: Optional[str] = None,
         version_main: Optional[int] = None,
         raise_on_http_error: bool = True,
+        retry_after_crash: bool = True,
     ):
         self._raise_on_http_error = raise_on_http_error
+        self._retry_after_crash = retry_after_crash
         self._last_status: Optional[int] = None
         self._binary_location = binary_location
         self._version_main = version_main
@@ -110,6 +113,9 @@ class SeleniumClient:
             :data:`~parsio.core.browser.utils.Locator`.
         :raises NavigationError: The page could not be loaded, or the server
             answered with a 4xx/5xx status and ``raise_on_http_error`` is set.
+            Also raised when the browser crashed on the page, after one more
+            attempt in a new browser unless ``retry_after_crash`` is off; the
+            next :meth:`go_to` then starts a new browser.
         :raises ValueError: *wait_by* is not a supported strategy.
         """
         wait_locator: Optional[Tuple[str, str]] = None
@@ -118,6 +124,8 @@ class SeleniumClient:
 
         try:
             error = self._load(url, wait_locator)
+        except BrowserCrashed as exc:
+            raise NavigationError(url, "the browser crashed") from exc.__cause__
         except WebDriverException as exc:
             code = network_error_code(exc)
             if code:
@@ -538,6 +546,25 @@ class SeleniumClient:
                 self._driver.switch_to.window(handles[-1])
         except Exception:
             pass  # Will surface as the original error on the next line
+
+    def _driver_has_died(self, error: BaseException) -> bool:
+        """Whether *error* came from a chromedriver process that has exited, so
+        that the session can no longer be used."""
+        if isinstance(error, WebDriverException):
+            return False  # chromedriver answered, so it is running
+        process = getattr(getattr(self._driver, "service", None), "process", None)
+        if not isinstance(process, subprocess.Popen):
+            return False
+        try:
+            # The connection can drop just before the process has exited.
+            process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            return False
+        return True
+
+    def _discard_driver(self) -> None:
+        """Stop what is left of a crashed driver; the next go_to starts a new one."""
+        self.close()
 
     def _store_current_url(self) -> None:
         try:

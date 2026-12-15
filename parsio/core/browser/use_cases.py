@@ -32,6 +32,7 @@ def create_client(
     raise_on_http_error: bool = True,
     binary_location: Optional[str] = None,
     version_main: Optional[int] = None,
+    retry_after_crash: bool = True,
 ) -> SeleniumClient:
     """
     Create and return a :class:`SeleniumClient` for reuse across multiple use cases.
@@ -45,6 +46,12 @@ def create_client(
     pages instead, for example bot checks that answer 403 or 503 and then reload;
     the status is available as ``client.last_status``.  Network failures raise
     regardless.
+
+    Some pages crash the browser, typically through their bot detection scripts
+    in a visible browser.  The client then tries the page once more in a new
+    browser before raising ``NavigationError``; set ``retry_after_crash=False``
+    to raise straight away and move on.  Either way the next use case starts a
+    new browser.
 
     Chrome is located automatically.  Pass ``binary_location`` to use another
     Chrome or Chromium executable, and ``version_main`` (its major version) if
@@ -68,6 +75,7 @@ def create_client(
         raise_on_http_error=raise_on_http_error,
         binary_location=binary_location,
         version_main=version_main,
+        retry_after_crash=retry_after_crash,
     )
 
 

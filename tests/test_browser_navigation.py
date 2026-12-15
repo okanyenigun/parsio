@@ -110,3 +110,45 @@ def test_recovers_after_the_session_ends(client, site):
     client._driver.quit()
     client.go_to(site.url("/ok"))
     assert "ok" in client.page_source
+
+
+# --- pages that crash the browser ----------------------------------------------------
+
+
+@pytest.fixture
+def crash_site(make_site, client):
+    """Pages whose request kills the client's chromedriver, as some real pages
+    do in a visible browser."""
+
+    def killer(times):
+        def route(count):
+            if count <= times:
+                client._driver.service.process.kill()
+            return Page("<p>crash</p>")
+
+        return route
+
+    return make_site({"/ok": OK, "/crash": killer(99), "/crash-once": killer(1)})
+
+
+def test_crashing_page_raises_after_one_try_in_a_new_browser(client, crash_site):
+    with pytest.raises(NavigationError, match="crashed"):
+        client.go_to(crash_site.url("/crash"))
+    assert crash_site.paths().count("/crash") == 2  # the first and the new browser
+    assert outcome(client, crash_site.url("/ok")) == ("ok", 200)
+
+
+def test_page_that_crashes_once_loads_in_a_new_browser(client, crash_site):
+    assert outcome(client, crash_site.url("/crash-once")) == ("ok", 200)
+    assert crash_site.paths().count("/crash-once") == 2
+
+
+def test_crash_without_retry(client, crash_site):
+    client._retry_after_crash = False
+    try:
+        with pytest.raises(NavigationError, match="crashed"):
+            client.go_to(crash_site.url("/crash"))
+    finally:
+        client._retry_after_crash = True
+    assert crash_site.paths().count("/crash") == 1
+    assert outcome(client, crash_site.url("/ok")) == ("ok", 200)
