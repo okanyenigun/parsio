@@ -33,6 +33,8 @@ def create_client(
     binary_location: Optional[str] = None,
     version_main: Optional[int] = None,
     retry_after_crash: bool = True,
+    page_load_timeout: float = 60,
+    navigation_retries: int = 2,
 ) -> SeleniumClient:
     """
     Create and return a :class:`SeleniumClient` for reuse across multiple use cases.
@@ -46,6 +48,19 @@ def create_client(
     pages instead, for example bot checks that answer 403 or 503 and then reload;
     the status is available as ``client.last_status``.  Network failures raise
     regardless.
+
+    ``timeout`` limits element waits such as clicks, not page loads.  A page
+    that has not loaded after ``page_load_timeout`` seconds fails the attempt,
+    and a failed load is tried again ``navigation_retries`` times (default 2,
+    so up to 3 attempts).  A page that times out or a network error gets only
+    these retries and then raises ``NavigationError``, so that a slow page does
+    not hold the browser for long::
+
+        # About 10 s per attempt, 2 attempts, then NavigationError
+        client = create_client(page_load_timeout=10, navigation_retries=1)
+
+    A browser failure gets the retries again after refreshing the page and
+    again after restarting the browser.
 
     Some pages crash the browser, typically through their bot detection scripts
     in a visible browser.  The client then tries the page once more in a new
@@ -76,6 +91,8 @@ def create_client(
         binary_location=binary_location,
         version_main=version_main,
         retry_after_crash=retry_after_crash,
+        page_load_timeout=page_load_timeout,
+        navigation_retries=navigation_retries,
     )
 
 

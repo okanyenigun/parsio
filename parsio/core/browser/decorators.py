@@ -30,6 +30,25 @@ def network_error_code(exc: BaseException) -> Optional[str]:
     return match.group() if match else None
 
 
+def page_timed_out(exc: BaseException) -> bool:
+    """Whether *exc* is chromedriver's ``timeout:`` error: the page did not
+    load within the page-load timeout, or its renderer stopped answering.
+
+    A ``TimeoutException`` from ``WebDriverWait`` (an element that did not
+    appear) carries no such message and does not count.
+    """
+    return isinstance(exc, WebDriverException) and (exc.msg or "").lstrip().startswith(
+        "timeout:"
+    )
+
+
+def _is_page_problem(exc: BaseException) -> bool:
+    """Whether *exc* comes from the page or the network rather than from the
+    browser, so that refreshing the page or restarting the browser cannot
+    help."""
+    return bool(network_error_code(exc)) or page_timed_out(exc)
+
+
 def _is_retryable(exc: BaseException) -> bool:
     if isinstance(exc, _INPUT_ERRORS):
         return False
@@ -38,7 +57,11 @@ def _is_retryable(exc: BaseException) -> bool:
     return isinstance(exc, _BROWSER_ERRORS)
 
 
-def retry_browser(max_retries: int = 3, enable_progressive: bool = True):
+def retry_browser(
+    max_retries: int = 3,
+    enable_progressive: bool = True,
+    retries_attr: Optional[str] = None,
+):
     """
     Decorator that retries a method with progressive fallback strategies.
 
@@ -49,8 +72,8 @@ def retry_browser(max_retries: int = 3, enable_progressive: bool = True):
 
     Only browser and driver failures are retried. Other exceptions, invalid
     selectors or arguments and unknown host names are raised immediately.
-    Network errors get the normal retries only, since refreshing or restarting
-    the browser does not help with them.
+    Network errors and page timeouts get the normal retries only, since
+    refreshing or restarting the browser does not help with them.
 
     When the driver process has died (the instance's ``_driver_has_died`` says
     so), the session cannot be retried or refreshed. The driver is discarded,
@@ -59,8 +82,11 @@ def retry_browser(max_retries: int = 3, enable_progressive: bool = True):
     is raised.
 
     Args:
-        max_retries: Maximum number of retry attempts per strategy
+        max_retries: Number of attempts per strategy
         enable_progressive: Enable progressive fallback (refresh -> reset)
+        retries_attr: Name of an instance attribute holding a number of
+            retries. When given, each strategy makes that many attempts plus
+            one, instead of ``max_retries``.
     """
 
     def decorator(func: Callable) -> Callable:
@@ -68,8 +94,11 @@ def retry_browser(max_retries: int = 3, enable_progressive: bool = True):
         def wrapper(self, *args, **kwargs) -> Any:
             last_exception = None
             crashed = False
+            per_phase = (
+                max_retries if retries_attr is None else getattr(self, retries_attr) + 1
+            )
 
-            def attempt_phase(label: str, attempts: int = max_retries):
+            def attempt_phase(label: str, attempts: int = per_phase):
                 """Return ``(True, result)`` on success, ``(False, None)`` once
                 the attempts are used up or the driver has died."""
                 nonlocal last_exception, crashed
@@ -113,7 +142,7 @@ def retry_browser(max_retries: int = 3, enable_progressive: bool = True):
             if crashed:
                 return after_crash()
 
-            if not enable_progressive or network_error_code(last_exception):
+            if not enable_progressive or _is_page_problem(last_exception):
                 raise last_exception
 
             def refresh() -> None:  # Phase 2
