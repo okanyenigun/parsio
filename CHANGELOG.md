@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.6] - 2026-12-18
+
+### Added
+
+- A `page_load_timeout` option on `create_client` and `SeleniumClient`
+  (default 60 seconds): how long a page may take to load before the attempt
+  fails. It was fixed at 60 seconds; `timeout` only limits element waits. It is
+  applied to every browser the client starts, including after a restart or a
+  crash.
+- A `navigation_retries` option on `create_client` and `SeleniumClient`
+  (default 2, so up to 3 attempts, as before): how many times a failed page
+  load is tried again. With `page_load_timeout=10, navigation_retries=1` a page
+  that does not load gives up after about 20 seconds instead of holding the
+  browser for minutes.
+
+### Changed
+
+- A page that does not load within the page-load timeout, or whose renderer
+  stops answering (chromedriver's `timeout: Timed out receiving message from
+  renderer`), now gets only the plain retries, like a network error, and then
+  raises `NavigationError` ("timed out while loading ..."). It used to be
+  retried again after refreshing the page and again after restarting the
+  browser, up to 9 attempts of 60 seconds each, and then raised Selenium's
+  `TimeoutException`. This affects every client, whatever its options; catch
+  `NavigationError` to handle every page that cannot be loaded.
+
+### Fixed
+
+- `go_to` (and so every browser use case) no longer fails with `TypeError:
+  cannot unpack non-iterable NoneType object` when the browser returns nothing
+  while the page's status is checked, as happened after renderer timeouts. The
+  status is then unknown and `last_status` is `None`.
+
 ## [0.0.5] - 2026-12-15
 
 ### Added
@@ -155,7 +188,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Selenium-based browser client, retry decorator, and browser use cases.
 - MIT license.
 
-[Unreleased]: https://github.com/okanyenigun/parsio/compare/v0.0.5...HEAD
+[Unreleased]: https://github.com/okanyenigun/parsio/compare/v0.0.6...HEAD
+[0.0.6]: https://github.com/okanyenigun/parsio/compare/v0.0.5...v0.0.6
 [0.0.5]: https://github.com/okanyenigun/parsio/compare/v0.0.4...v0.0.5
 [0.0.4]: https://github.com/okanyenigun/parsio/compare/v0.0.3...v0.0.4
 [0.0.3]: https://github.com/okanyenigun/parsio/compare/465ba46...v0.0.3
