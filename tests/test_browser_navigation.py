@@ -152,3 +152,20 @@ def test_crash_without_retry(client, crash_site):
         client._retry_after_crash = True
     assert crash_site.paths().count("/crash") == 1
     assert outcome(client, crash_site.url("/ok")) == ("ok", 200)
+
+
+# --- pages that do not load in time --------------------------------------------------
+
+
+def test_slow_page_times_out_after_the_retries(client, make_site):
+    site = make_site({"/slow": Page(OK, delay=4), "/ok": OK})
+    client._driver.set_page_load_timeout(1)
+    client._navigation_retries = 1
+    try:
+        with pytest.raises(NavigationError, match="timed out"):
+            client.go_to(site.url("/slow"))
+    finally:
+        client._driver.set_page_load_timeout(client._page_load_timeout)
+        client._navigation_retries = 2
+    assert site.paths().count("/slow") == 2  # no refresh, no new browser
+    assert outcome(client, site.url("/ok")) == ("ok", 200)

@@ -11,7 +11,12 @@ from selenium.common.exceptions import (
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from typing import Any, Callable, Optional, List, Tuple
-from .decorators import BrowserCrashed, network_error_code, retry_browser
+from .decorators import (
+    BrowserCrashed,
+    network_error_code,
+    page_timed_out,
+    retry_browser,
+)
 from .utils import (
     detect_chrome_path_and_version,
     get_chrome_version,
@@ -21,8 +26,9 @@ from .utils import (
 
 class NavigationError(WebDriverException):
     """
-    Raised when a page cannot be loaded: an HTTP 4xx/5xx response, or a network,
-    TLS or redirect failure.
+    Raised when a page cannot be loaded: an HTTP 4xx/5xx response, a network,
+    TLS or redirect failure, a page that does not load in time, or a browser
+    crash.
 
     :ivar url: The requested URL.
     :ivar status: HTTP status code, or ``None`` when there was no HTTP error
@@ -36,6 +42,36 @@ class NavigationError(WebDriverException):
 
 
 class SeleniumClient:
+    """
+    A Chrome browser driven through undetected-chromedriver.
+
+    :param driver: An existing ``uc.Chrome`` to use instead of starting one.
+        ``page_load_timeout`` is not applied to it, only to browsers the client
+        starts itself.
+    :param headless: Start Chrome without a window.
+    :param wait_time: Base delay in seconds after navigation and between
+        retries.
+    :param timeout: Seconds to wait for an element in :meth:`click` and
+        :meth:`wait_for_element`. It does not limit page loads.
+    :param page_load_timeout: Seconds a page may take to load in :meth:`go_to`
+        before the attempt fails. Applied to every browser the client starts,
+        including after a restart or a crash.
+    :param navigation_retries: How many times :meth:`go_to` tries a failed page
+        load again (default 2, so up to 3 attempts). A page that times out or a
+        network error gets only these retries, then raises
+        :class:`NavigationError`. A browser failure gets them again after
+        refreshing the page, and again after restarting the browser.
+    :param raise_on_http_error: Raise :class:`NavigationError` for a 4xx/5xx
+        response; when off, the page is kept and its status is in
+        :attr:`last_status`.
+    :param retry_after_crash: When a page crashes the browser, try it once more
+        in a new browser before raising :class:`NavigationError`.
+    :param binary_location: Chrome or Chromium executable; found automatically
+        when not given.
+    :param version_main: Major version of that executable, if it cannot be
+        determined from it.
+    """
+
     def __init__(
         self,
         driver: Optional[uc.Chrome] = None,
@@ -46,7 +82,15 @@ class SeleniumClient:
         version_main: Optional[int] = None,
         raise_on_http_error: bool = True,
         retry_after_crash: bool = True,
+        page_load_timeout: float = 60,
+        navigation_retries: int = 2,
     ):
+        if page_load_timeout <= 0:
+            raise ValueError(f"page_load_timeout must be positive, not {page_load_timeout}")
+        if navigation_retries < 0:
+            raise ValueError(f"navigation_retries must be 0 or more, not {navigation_retries}")
+        self._page_load_timeout = page_load_timeout
+        self._navigation_retries = navigation_retries
         self._raise_on_http_error = raise_on_http_error
         self._retry_after_crash = retry_after_crash
         self._last_status: Optional[int] = None
@@ -113,9 +157,11 @@ class SeleniumClient:
             :data:`~parsio.core.browser.utils.Locator`.
         :raises NavigationError: The page could not be loaded, or the server
             answered with a 4xx/5xx status and ``raise_on_http_error`` is set.
-            Also raised when the browser crashed on the page, after one more
-            attempt in a new browser unless ``retry_after_crash`` is off; the
-            next :meth:`go_to` then starts a new browser.
+            Also raised when none of the ``navigation_retries`` + 1 attempts
+            loaded the page within ``page_load_timeout``, and when the browser
+            crashed on the page, after one more attempt in a new browser
+            unless ``retry_after_crash`` is off; the next :meth:`go_to` then
+            starts a new browser.
         :raises ValueError: *wait_by* is not a supported strategy.
         """
         wait_locator: Optional[Tuple[str, str]] = None
@@ -130,11 +176,13 @@ class SeleniumClient:
             code = network_error_code(exc)
             if code:
                 raise NavigationError(url, code) from exc
+            if page_timed_out(exc):
+                raise NavigationError(url, "timed out") from exc
             raise
         if error:
             raise error
 
-    @retry_browser(max_retries=3, enable_progressive=True)
+    @retry_browser(enable_progressive=True, retries_attr="_navigation_retries")
     def _load(
         self, url: str, wait_locator: Optional[Tuple[str, str]]
     ) -> Optional[NavigationError]:
@@ -308,9 +356,8 @@ class SeleniumClient:
         # Give Chrome more time to stabilize
         time.sleep(self._wait_time * 3)
 
-        # Set longer timeouts to prevent hanging
-        self._driver.set_page_load_timeout(60)  # Increased from 30 to 60
-        self._driver.set_script_timeout(60)  # Add script timeout
+        self._driver.set_page_load_timeout(self._page_load_timeout)
+        self._driver.set_script_timeout(60)
 
         # Maximize window for better stability
         try:
@@ -505,12 +552,18 @@ class SeleniumClient:
         """Record the status of the current document and return the error it
         represents, if any."""
         try:
-            document_url, status = self._driver.execute_script(
+            result = self._driver.execute_script(
                 "const e = performance.getEntriesByType('navigation')[0];"
                 " return [document.URL, (e && e.responseStatus) || 0];"
             )
         except WebDriverException:
             return None  # e.g. an alert is open; the outcome cannot be determined
+        # A renderer that stopped answering can return nothing at all.
+        if not isinstance(result, (list, tuple)) or len(result) != 2:
+            return None
+        document_url, status = result
+        if not isinstance(document_url, str) or not isinstance(status, (int, float)):
+            return None
 
         self._last_status = status or None
         # Chrome renders its own page for failures instead of raising.
