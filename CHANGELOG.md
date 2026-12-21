@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.7] - 2026-12-22
+
+### Fixed
+
+- Several clients in one process no longer crash each other. Each browser
+  start let undetected-chromedriver delete its chromedriver and download a new
+  one to the same path, and every other client's chromedriver, still running
+  from the deleted file, crashed on its next error (a page that does not
+  resolve or times out): it writes a stack trace with every error and cannot
+  read its own binary for it. Restarting the crashed browser then deleted the
+  file again under the others. Seen as `RemoteDisconnected` and "The browser
+  crashed" warnings, and pages taking 50 s instead of a few.
+
+### Changed
+
+- The first client for a Chrome version downloads that version's latest
+  chromedriver from Chrome for Testing, patches it as undetected-chromedriver
+  does, and keeps it in parsio's cache folder (`~/.cache/parsio/chromedriver`
+  on Linux, `~/Library/Caches/parsio/chromedriver` on macOS,
+  `%LOCALAPPDATA%\parsio\Cache\chromedriver` on Windows). Every later
+  client, in any thread or process, starts from that file, so starting a
+  browser no longer downloads chromedriver each time (3 s instead of 13 s or
+  more here). A new Chrome version gets a new file; a file in the cache is
+  never deleted or rewritten. Chrome 114 and older still get their chromedriver
+  from undetected-chromedriver.
+
+### Added
+
+- A `driver_executable_path` option on `create_client` and `SeleniumClient`, to
+  use a chromedriver of your own instead of the cached one.
+
 ## [0.0.6] - 2026-12-18
 
 ### Added
@@ -188,7 +219,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Selenium-based browser client, retry decorator, and browser use cases.
 - MIT license.
 
-[Unreleased]: https://github.com/okanyenigun/parsio/compare/v0.0.6...HEAD
+[Unreleased]: https://github.com/okanyenigun/parsio/compare/v0.0.7...HEAD
+[0.0.7]: https://github.com/okanyenigun/parsio/compare/v0.0.6...v0.0.7
 [0.0.6]: https://github.com/okanyenigun/parsio/compare/v0.0.5...v0.0.6
 [0.0.5]: https://github.com/okanyenigun/parsio/compare/v0.0.4...v0.0.5
 [0.0.4]: https://github.com/okanyenigun/parsio/compare/v0.0.3...v0.0.4

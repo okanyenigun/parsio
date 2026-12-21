@@ -47,7 +47,7 @@ def started_drivers():
 
     with mock.patch.object(client_module.uc, "Chrome", side_effect=start), mock.patch.object(
         client_module, "detect_chrome_path_and_version", return_value=("/chrome", 150)
-    ):
+    ), mock.patch.object(client_module, "patched_chromedriver", return_value="/cache/chromedriver"):
         yield drivers
 
 

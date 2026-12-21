@@ -110,13 +110,7 @@ def chrome():
 
 @pytest.fixture(scope="session")
 def client(chrome):
-    """
-    A headless browser shared by the browser tests.
-
-    Tests never run a second browser next to it.  Starting another client makes
-    the next commands of a running one fail once with RemoteDisconnected, a
-    known bug.
-    """
+    """A headless browser shared by the browser tests."""
     from parsio.core.browser import create_client
 
     browser = create_client()

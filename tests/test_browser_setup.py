@@ -149,13 +149,20 @@ def test_detects_the_installed_chrome(chrome):
 # --- client setup ------------------------------------------------------------------
 
 
-def launch_arguments(make):
-    """The arguments handed to undetected-chromedriver, without starting Chrome."""
+def launch_kwargs(make):
+    """Everything handed to undetected-chromedriver, without starting Chrome or
+    downloading chromedriver."""
     with mock.patch.object(client_module.uc, "Chrome") as chrome, mock.patch.object(
         client_module, "detect_chrome_path_and_version", return_value=("/detected/chrome", 150)
-    ), mock.patch.object(client_module, "get_chrome_version", return_value=999):
+    ), mock.patch.object(client_module, "get_chrome_version", return_value=999), mock.patch.object(
+        client_module, "patched_chromedriver", side_effect=lambda version: f"/cache/{version}/chromedriver"
+    ):
         make(wait_time=0)
-    kwargs = chrome.call_args.kwargs
+    return chrome.call_args.kwargs
+
+
+def launch_arguments(make):
+    kwargs = launch_kwargs(make)
     return kwargs["browser_executable_path"], kwargs["version_main"], kwargs["options"].binary_location
 
 
@@ -172,6 +179,35 @@ def launch_arguments(make):
 )
 def test_chrome_binary_and_version(make, expected):
     assert launch_arguments(make) == expected
+
+
+@pytest.mark.parametrize(
+    ("make", "expected"),
+    [
+        (create_client, "/cache/150/chromedriver"),
+        (lambda **kw: SeleniumClient(version_main=140, **kw), "/cache/140/chromedriver"),
+        (lambda **kw: create_client(driver_executable_path="/my/chromedriver", **kw), "/my/chromedriver"),
+    ],
+    ids=["detected version", "given version", "own chromedriver"],
+)
+def test_chromedriver_comes_from_the_cache(make, expected):
+    """undetected-chromedriver gets a path, so it never deletes or downloads one."""
+    assert launch_kwargs(make)["driver_executable_path"] == expected
+
+
+def test_every_browser_start_uses_the_cached_chromedriver():
+    with mock.patch.object(client_module.uc, "Chrome") as chrome, mock.patch.object(
+        client_module, "detect_chrome_path_and_version", return_value=("/detected/chrome", 150)
+    ), mock.patch.object(
+        client_module, "patched_chromedriver", return_value="/cache/150/chromedriver"
+    ) as cached:
+        client = SeleniumClient(wait_time=0)
+        client.restart_browser()
+        client._reset_and_restore(None)
+    assert [c.kwargs["driver_executable_path"] for c in chrome.call_args_list] == [
+        "/cache/150/chromedriver"
+    ] * 3
+    assert cached.call_args_list == [mock.call(150)] * 3
 
 
 def test_missing_binary_is_named_in_the_error():
