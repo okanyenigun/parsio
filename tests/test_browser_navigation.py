@@ -1,12 +1,14 @@
 """SeleniumClient navigation in a real browser."""
 
+import os
 import socket
+import sys
 
 import pytest
 from selenium.common.exceptions import WebDriverException
 
 from conftest import Page
-from parsio.core.browser import NavigationError, scrape_page_text
+from parsio.core.browser import NavigationError, create_client, scrape_page_text
 
 pytestmark = pytest.mark.browser
 
@@ -168,4 +170,27 @@ def test_slow_page_times_out_after_the_retries(client, make_site):
         client._driver.set_page_load_timeout(client._page_load_timeout)
         client._navigation_retries = 2
     assert site.paths().count("/slow") == 2  # no refresh, no new browser
+    assert outcome(client, site.url("/ok")) == ("ok", 200)
+
+
+# --- several clients at once ---------------------------------------------------------
+
+
+def test_a_second_client_leaves_the_first_one_working(client, site):
+    """Starting a browser used to delete the chromedriver the others were running
+    from, so that their next error crashed them."""
+    process = client._driver.service.process
+    other = create_client()
+    try:
+        assert other._driver.service.path == client._driver.service.path  # one shared file
+        assert os.path.exists(client._driver.service.path)
+        if sys.platform.startswith("linux"):
+            assert not os.readlink(f"/proc/{process.pid}/exe").endswith("(deleted)")
+        for browser in (client, other):
+            # chromedriver reads its own binary for the stack trace of an error
+            assert outcome(browser, "http://no-such-host.invalid/") == ("error", None)
+            assert outcome(browser, site.url("/ok")) == ("ok", 200)
+        assert client._driver.service.process is process  # it did not crash and restart
+    finally:
+        other.close()
     assert outcome(client, site.url("/ok")) == ("ok", 200)

@@ -11,6 +11,7 @@ from selenium.common.exceptions import (
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from typing import Any, Callable, Optional, List, Tuple
+from .chromedriver import patched_chromedriver
 from .decorators import (
     BrowserCrashed,
     network_error_code,
@@ -70,6 +71,11 @@ class SeleniumClient:
         when not given.
     :param version_main: Major version of that executable, if it cannot be
         determined from it.
+    :param driver_executable_path: A chromedriver to use. By default the client
+        downloads the latest chromedriver for the Chrome version once, patches
+        it and keeps it in parsio's cache folder, shared by every client and
+        process. undetected-chromedriver patches a given chromedriver in place
+        if it has not been patched yet.
     """
 
     def __init__(
@@ -84,6 +90,7 @@ class SeleniumClient:
         retry_after_crash: bool = True,
         page_load_timeout: float = 60,
         navigation_retries: int = 2,
+        driver_executable_path: Optional[str] = None,
     ):
         if page_load_timeout <= 0:
             raise ValueError(f"page_load_timeout must be positive, not {page_load_timeout}")
@@ -96,6 +103,7 @@ class SeleniumClient:
         self._last_status: Optional[int] = None
         self._binary_location = binary_location
         self._version_main = version_main
+        self._driver_executable_path = driver_executable_path
         self._headless = headless
         self._wait_time = wait_time
         self._timeout = timeout
@@ -345,11 +353,18 @@ class SeleniumClient:
         elif not self._version_main:
             self._version_main = get_chrome_version(self._binary_location)
 
+        # Without a path of its own, undetected-chromedriver deletes and
+        # downloads its chromedriver on every start, crashing the chromedrivers
+        # of other clients still running from the deleted file.
+        driver_executable_path = self._driver_executable_path or patched_chromedriver(
+            self._version_main
+        )
         self._driver = uc.Chrome(
             options=options,
             version_main=self._version_main,
             headless=self._headless,
             browser_executable_path=self._binary_location,
+            driver_executable_path=driver_executable_path,
             use_subprocess=True,  # Keeps chromedriver process independent; more stable with Canary
         )
 

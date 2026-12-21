@@ -35,6 +35,7 @@ def create_client(
     retry_after_crash: bool = True,
     page_load_timeout: float = 60,
     navigation_retries: int = 2,
+    driver_executable_path: Optional[str] = None,
 ) -> SeleniumClient:
     """
     Create and return a :class:`SeleniumClient` for reuse across multiple use cases.
@@ -72,6 +73,11 @@ def create_client(
     Chrome or Chromium executable, and ``version_main`` (its major version) if
     that cannot be determined from the executable.
 
+    The first client for a Chrome version downloads its chromedriver and keeps
+    it in parsio's cache folder (``~/.cache/parsio/chromedriver`` on Linux);
+    later clients, in any thread or process, start from that file.  Pass
+    ``driver_executable_path`` to use a chromedriver of your own.
+
     When you pass this client as ``driver`` to any use case function, that function
     will not open or close the browser — lifecycle management stays with you::
 
@@ -93,6 +99,7 @@ def create_client(
         retry_after_crash=retry_after_crash,
         page_load_timeout=page_load_timeout,
         navigation_retries=navigation_retries,
+        driver_executable_path=driver_executable_path,
     )
 
 
