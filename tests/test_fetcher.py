@@ -146,6 +146,48 @@ def test_failures_raise(site, path, error):
         fetcher.fetch(site.url(path))
 
 
+@pytest.mark.parametrize(
+    "url", ["http://a..b.com/", f"http://{'a' * 64}.com/", "http://exämple..com/"]
+)
+def test_malformed_hosts_raise_fetch_error(url):
+    with HTMLFetcher(max_retries=0) as fetcher, pytest.raises(FetchError) as caught:
+        fetcher.fetch(url)
+    assert caught.value.__cause__ is not None
+
+
+@pytest.mark.parametrize(
+    "location",
+    ["http://a..b.com/", f"http://{'a' * 64}.com/", "http://[bad/", "http://\xff\xfe.com/"],
+)
+def test_redirects_to_malformed_urls_raise_fetch_error(make_site, location):
+    site = make_site({"/": Page(status=302, headers={"Location": location})})
+    with HTMLFetcher(max_retries=0) as fetcher, pytest.raises(FetchError) as caught:
+        fetcher.fetch(site.url("/"))
+    assert caught.value.__cause__ is not None
+
+
+def test_repeated_content_length_is_accepted(make_site):
+    page = Page(b"text", headers={"Content-Length": "4, 4"}, content_length=False)
+    site = make_site({"/": page})
+    with HTMLFetcher(max_retries=0) as fetcher:
+        assert fetcher.fetch(site.url("/")) == "text"
+
+
+@pytest.mark.parametrize("value", ["abc", "-5", "\xb2"])
+def test_malformed_content_length_is_ignored(make_site, value):
+    headers = {"Content-Length": value}
+    site = make_site(
+        {
+            "/": Page(b"text", headers=headers, content_length=False),
+            "/big": Page(b"x" * 2000, headers=headers, content_length=False),
+        }
+    )
+    with HTMLFetcher(max_content_bytes=1000, max_retries=0) as fetcher:
+        assert fetcher.fetch(site.url("/")) == "text"
+        with pytest.raises(ContentTooLargeError):
+            fetcher.fetch(site.url("/big"))
+
+
 def test_all_errors_are_fetch_errors():
     for error in (InvalidURLError, ContentTooLargeError, NonHTMLResponseError):
         assert issubclass(error, FetchError)

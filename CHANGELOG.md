@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.8] - 2026-12-28
+
+### Fixed
+
+- `HTMLFetcher`, and the `url=` form of the extraction functions, no longer let
+  other exceptions than `FetchError` through for malformed addresses. A host
+  such as `a..b.com`, or one with a label over 63 characters, raised urllib3's
+  `LocationParseError`, and a redirect to a malformed address could also raise
+  `ValueError` or `UnicodeDecodeError`. The original error is the `__cause__`.
+- A page with a malformed `Content-Length` header, such as `abc` or `5, 5`, is
+  now fetched instead of raising `ValueError`. `max_content_bytes` still applies.
+
 ## [0.0.7] - 2026-12-22
 
 ### Fixed
@@ -219,7 +231,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Selenium-based browser client, retry decorator, and browser use cases.
 - MIT license.
 
-[Unreleased]: https://github.com/okanyenigun/parsio/compare/v0.0.7...HEAD
+[Unreleased]: https://github.com/okanyenigun/parsio/compare/v0.0.8...HEAD
+[0.0.8]: https://github.com/okanyenigun/parsio/compare/v0.0.7...v0.0.8
 [0.0.7]: https://github.com/okanyenigun/parsio/compare/v0.0.6...v0.0.7
 [0.0.6]: https://github.com/okanyenigun/parsio/compare/v0.0.5...v0.0.6
 [0.0.5]: https://github.com/okanyenigun/parsio/compare/v0.0.4...v0.0.5

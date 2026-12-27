@@ -6,6 +6,7 @@ from typing import Optional, Self, TypedDict
 from urllib.parse import urlparse
 from bs4.dammit import EncodingDetector
 from requests.adapters import HTTPAdapter
+from urllib3.exceptions import HTTPError as Urllib3Error
 from urllib3.util.retry import Retry
 
 
@@ -215,6 +216,10 @@ class HTMLFetcher:
             ) from exc
         except requests.exceptions.RequestException as exc:
             raise FetchError(f"Request failed for {url!r}: {exc}") from exc
+        except (Urllib3Error, ValueError) as exc:
+            # requests lets some errors through unwrapped, mostly for malformed
+            # hosts and redirect targets, e.g. urllib3's LocationParseError.
+            raise FetchError(f"Request failed for {url!r}: {exc}") from exc
 
         try:
             response.raise_for_status()
@@ -262,8 +267,10 @@ class HTMLFetcher:
         return session
 
     def _read_response(self, url: str, response: requests.Response) -> bytes:
-        content_length = response.headers.get("Content-Length")
-        if content_length and int(content_length) > self.max_content_bytes:
+        # A malformed Content-Length is ignored, as browsers do; the size limit is
+        # still enforced below while reading.
+        content_length = response.headers.get("Content-Length", "")
+        if content_length.isdecimal() and int(content_length) > self.max_content_bytes:
             raise ContentTooLargeError(
                 f"Content-Length {content_length} bytes exceeds the "
                 f"{self.max_content_bytes}-byte limit for {url!r}."
