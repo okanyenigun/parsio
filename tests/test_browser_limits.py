@@ -104,6 +104,24 @@ def test_time_used_between_commands_counts_but_keeps_the_browser():
     driver.execute("getTitle")
 
 
+def test_sleeping_up_to_the_limit_with_a_clock_that_lags():
+    """On Windows, time.sleep can return while time.monotonic is a tick behind."""
+    driver = FakeDriver()
+    guard = PageGuard(5)
+    guard.attach(driver)
+    guard.new_page(URL)
+    with mock.patch("parsio.core.browser.guard.time") as clock:
+        clock.monotonic.return_value = 100.0
+        guard.start_clock()
+        guard.sleep(4)  # within the limit
+        clock.monotonic.return_value = 104.99
+        with pytest.raises(NavigationError):
+            guard.sleep(1)
+        with pytest.raises(NavigationError):
+            driver.execute("getTitle")
+    assert not guard.broken and not driver.killed.is_set()
+
+
 def test_no_limit_by_default():
     guard = PageGuard()
     driver = FakeDriver()
