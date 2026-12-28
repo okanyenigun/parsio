@@ -1,3 +1,4 @@
+import logging
 import re
 import time
 from functools import wraps
@@ -9,6 +10,8 @@ from selenium.common.exceptions import (
 )
 from urllib3.exceptions import HTTPError
 
+logger = logging.getLogger(__name__)
+
 # Browser and driver failures. A dead chromedriver surfaces as a urllib3 or
 # socket error rather than as a WebDriverException.
 _BROWSER_ERRORS = (WebDriverException, HTTPError, ConnectionError, TimeoutError)
@@ -19,6 +22,14 @@ _INPUT_ERRORS = (InvalidArgumentException, InvalidSelectorException)
 class BrowserCrashed(Exception):
     """Raised by :func:`retry_browser` when the driver died and the call is not
     retried.  The dead driver has been discarded; ``__cause__`` is the error."""
+
+
+def error_summary(exc: BaseException) -> str:
+    """*exc* on one line, without the stack trace chromedriver appends."""
+    text = (exc.msg if isinstance(exc, WebDriverException) else str(exc)) or ""
+    first_line = text.strip().split("\n", 1)[0]
+    name = type(exc).__name__
+    return f"{name}: {first_line}" if first_line else name
 
 
 def network_error_code(exc: BaseException) -> Optional[str]:
@@ -37,6 +48,8 @@ def page_timed_out(exc: BaseException) -> bool:
     A ``TimeoutException`` from ``WebDriverWait`` (an element that did not
     appear) carries no such message and does not count.
     """
+    if getattr(exc, "page_timed_out", False):
+        return True  # guard.PageTimedOut
     return isinstance(exc, WebDriverException) and (exc.msg or "").lstrip().startswith(
         "timeout:"
     )
@@ -49,7 +62,14 @@ def _is_page_problem(exc: BaseException) -> bool:
     return bool(network_error_code(exc)) or page_timed_out(exc)
 
 
+def _is_final(exc: BaseException) -> bool:
+    """Whether the page hangs or has used up its time (``guard.PageTimedOut``)."""
+    return getattr(exc, "final", False) is True
+
+
 def _is_retryable(exc: BaseException) -> bool:
+    if _is_final(exc):
+        return False
     if isinstance(exc, _INPUT_ERRORS):
         return False
     if network_error_code(exc) == "net::ERR_NAME_NOT_RESOLVED":
@@ -108,14 +128,17 @@ def retry_browser(
                     except Exception as e:
                         if not _is_retryable(e):
                             raise
-                        print(f"[WARN] Attempt {attempt + 1}{label} failed: {e}")
+                        logger.warning(
+                            "Attempt %d%s failed: %s", attempt + 1, label, error_summary(e)
+                        )
                         last_exception = e
                         has_died = getattr(self, "_driver_has_died", None)
                         if has_died is not None and has_died(e):
                             crashed = True
                             return False, None  # the session is gone for good
                         if attempt < attempts - 1:
-                            time.sleep(self._wait_time * (attempt + 1))
+                            sleep = getattr(self, "_sleep", time.sleep)
+                            sleep(self._wait_time * (attempt + 1))
                 return False, None
 
             def after_crash() -> Any:
@@ -124,7 +147,7 @@ def retry_browser(
                 nonlocal crashed
                 self._discard_driver()
                 if getattr(self, "_retry_after_crash", True):
-                    print("[WARN] The browser crashed; trying once more in a new one")
+                    logger.warning("The browser crashed; trying once more in a new one")
                     crashed = False
                     self._initialize_driver()
                     succeeded, result = attempt_phase(" in a new browser", 1)
@@ -159,7 +182,9 @@ def retry_browser(
                 try:
                     recover()
                 except Exception as e:
-                    print(f"[WARN] Recovery{label} failed: {e}")
+                    if _is_final(e):
+                        raise
+                    logger.warning("Recovery%s failed: %s", label, error_summary(e))
                     continue
                 succeeded, result = attempt_phase(label)
                 if succeeded:

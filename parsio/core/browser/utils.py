@@ -1,9 +1,12 @@
+import logging
 import os
 import re
 import subprocess
 from sys import platform
 from selenium.webdriver.common.by import By
 from typing import Tuple, Dict, List, Optional
+
+logger = logging.getLogger(__name__)
 
 
 def detect_chrome_path_and_version() -> Tuple[str, int]:
@@ -18,7 +21,7 @@ def detect_chrome_path_and_version() -> Tuple[str, int]:
         for p in possible_paths:
             if os.path.exists(p):
                 path = p
-                print(f"Using Chrome path: {path}")
+                logger.debug("Using Chrome path: %s", path)
                 break
         if not path:
             raise RuntimeError("Chrome/Chrome Canary not found on macOS")

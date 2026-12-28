@@ -1,3 +1,4 @@
+import logging
 import os
 import signal
 import subprocess
@@ -14,10 +15,12 @@ from typing import Any, Callable, Optional, List, Tuple
 from .chromedriver import patched_chromedriver
 from .decorators import (
     BrowserCrashed,
+    error_summary,
     network_error_code,
     page_timed_out,
     retry_browser,
 )
+from .guard import NavigationError, PageGuard, PageTimedOut
 from .utils import (
     detect_chrome_path_and_version,
     get_chrome_version,
@@ -25,21 +28,12 @@ from .utils import (
 )
 
 
-class NavigationError(WebDriverException):
-    """
-    Raised when a page cannot be loaded: an HTTP 4xx/5xx response, a network,
-    TLS or redirect failure, a page that does not load in time, or a browser
-    crash.
+logger = logging.getLogger(__name__)
 
-    :ivar url: The requested URL.
-    :ivar status: HTTP status code, or ``None`` when there was no HTTP error
-        response.
-    """
-
-    def __init__(self, url: str, reason: str, status: Optional[int] = None):
-        super().__init__(f"{reason} while loading {url!r}")
-        self.url = url
-        self.status = status
+# Seconds a page that has already timed out once gets to answer a trivial script.
+_ANSWER_TIME = 5
+# Rough time a browser takes to start; none is started with less left for a page.
+_START_TIME = 5
 
 
 class SeleniumClient:
@@ -76,6 +70,17 @@ class SeleniumClient:
         it and keeps it in parsio's cache folder, shared by every client and
         process. undetected-chromedriver patches a given chromedriver in place
         if it has not been patched yet.
+    :param allow_downloads: Whether a URL that serves a file may save it to the
+        user's download folder. When off, every browser the client starts
+        refuses downloads. Not applied to a given *driver*. Either way
+        :meth:`go_to` raises :class:`NavigationError` for such a URL.
+    :param max_page_time: The most seconds one page may take in all: loading it,
+        the retries, and everything done with it until the next :meth:`go_to`,
+        such as scrolling and reading the source. Past it, the call in progress
+        or the next one raises :class:`NavigationError` ("timed out"), and a
+        browser that is still busy is closed. ``None`` (default) for no limit.
+        Starting a browser, or replacing one that the previous page left
+        hanging, does not count.
     """
 
     def __init__(
@@ -91,11 +96,19 @@ class SeleniumClient:
         page_load_timeout: float = 60,
         navigation_retries: int = 2,
         driver_executable_path: Optional[str] = None,
+        allow_downloads: bool = True,
+        max_page_time: Optional[float] = None,
     ):
         if page_load_timeout <= 0:
             raise ValueError(f"page_load_timeout must be positive, not {page_load_timeout}")
         if navigation_retries < 0:
             raise ValueError(f"navigation_retries must be 0 or more, not {navigation_retries}")
+        if max_page_time is not None and max_page_time <= 0:
+            raise ValueError(f"max_page_time must be positive, not {max_page_time}")
+        self._guard = PageGuard(max_page_time)
+        self._allow_downloads = allow_downloads
+        # The page-load timeout set in the browser; None: a given driver's own.
+        self._applied_load_timeout: Optional[float] = None
         self._page_load_timeout = page_load_timeout
         self._navigation_retries = navigation_retries
         self._raise_on_http_error = raise_on_http_error
@@ -112,6 +125,7 @@ class SeleniumClient:
             self._initialize_driver()
         else:
             self._driver = driver
+            self._guard.attach(driver)
 
     @property
     def page_source(self) -> str:
@@ -132,9 +146,10 @@ class SeleniumClient:
     def close(self) -> None:
         if self._driver:
             try:
-                self._driver.quit()
+                if not self._guard.broken:  # else it was closed already
+                    self._driver.quit()
             except Exception as e:
-                print(f"[INFO] Error closing driver: {e}")
+                logger.info("Error closing driver: %s", error_summary(e))
                 self._kill_own_processes()
             finally:
                 self._driver = None
@@ -144,11 +159,12 @@ class SeleniumClient:
 
     def refresh_page(self) -> None:
         self._driver.refresh()
-        time.sleep(self._wait_time)
+        self._sleep(self._wait_time)
 
     def restart_browser(self) -> None:
+        self._guard.new_page()
         self.close()
-        time.sleep(self._wait_time * 2)
+        self._sleep(self._wait_time * 2)
         self._initialize_driver()
 
     def go_to(
@@ -170,14 +186,22 @@ class SeleniumClient:
             crashed on the page, after one more attempt in a new browser
             unless ``retry_after_crash`` is off; the next :meth:`go_to` then
             starts a new browser.
+            Also raised when the URL opens no page, because it serves a
+            download or an empty response such as 204; the browser is then left
+            on a blank page. A page that hangs is not tried again, and the next
+            :meth:`go_to` starts a new browser, without the cookies of the old
+            one.
         :raises ValueError: *wait_by* is not a supported strategy.
         """
         wait_locator: Optional[Tuple[str, str]] = None
         if wait_element and wait_by:
             wait_locator = to_selenium((wait_by, wait_element))
 
+        self._guard.new_page(url)
         try:
             error = self._load(url, wait_locator)
+        except NavigationError:
+            raise
         except BrowserCrashed as exc:
             raise NavigationError(url, "the browser crashed") from exc.__cause__
         except WebDriverException as exc:
@@ -194,14 +218,28 @@ class SeleniumClient:
     def _load(
         self, url: str, wait_locator: Optional[Tuple[str, str]]
     ) -> Optional[NavigationError]:
-        if self._driver is None:
-            self._initialize_driver()  # closed, or an earlier restart failed
-        self._ensure_window()
         self._last_status = None
+        if not self._guard.clock_started:
+            self._prepare_browser()
+            self._guard.start_clock()
+        elif self._driver is None:
+            self._initialize_driver()  # an earlier restart failed
+        elif self._guard.suspect and not self._page_answers():
+            # The previous attempt did not just load slowly: the page hangs.
+            self._guard.shut_down(self._driver)
+            raise PageTimedOut(url, final=True)
+        self._ensure_window()
+        self._fit_load_timeout()
+        started = time.monotonic()
         self._driver.get(url)
-        time.sleep(self._wait_time)
+        self._sleep(self._wait_time)
 
         # Returned rather than raised, so that an error page is not retried.
+        if self._opened_no_page(url, started):
+            self._leave_page()
+            return NavigationError(
+                url, "no page opened (a download or an empty response)"
+            )
         error = self._check_navigation(url)
         if error:
             return error
@@ -229,7 +267,7 @@ class SeleniumClient:
         """
         prev_y: int = self._driver.execute_script("return window.scrollY;")
         self._driver.execute_script("window.scrollTo(0, document.body.scrollHeight);")
-        time.sleep(self._wait_time)
+        self._sleep(self._wait_time)
         new_y: int = self._driver.execute_script("return window.scrollY;")
         return new_y > prev_y
 
@@ -251,7 +289,7 @@ class SeleniumClient:
         while current_y < total_height:
             current_y = min(current_y + step, total_height)
             self._driver.execute_script(f"window.scrollTo(0, {current_y});")
-            time.sleep(step_delay)
+            self._sleep(step_delay)
 
         new_y: int = self._driver.execute_script("return window.scrollY;")
         return new_y > prev_y
@@ -261,7 +299,7 @@ class SeleniumClient:
             EC.element_to_be_clickable(to_selenium((wait_by, wait_element)))
         )
         element.click()
-        time.sleep(self._wait_time)
+        self._sleep(self._wait_time)
 
     ######## Context Manager & Destructor #######
     def __enter__(self):
@@ -281,6 +319,103 @@ class SeleniumClient:
             pass
 
     ######## Internal Methods ########
+
+    def _sleep(self, seconds: float) -> None:
+        """Sleep, but not past the time limit of the page."""
+        self._guard.sleep(seconds)
+
+    def _prepare_browser(self) -> None:
+        """Start a browser if there is none, or if the previous page hangs: its
+        renderer would block every later page too."""
+        if self._driver is not None and not self._guard.broken:
+            # The first command after a navigation that got stuck times out as
+            # well, but the next one works.
+            if not self._guard.suspect and self._page_answers(
+                self._page_load_timeout + _ANSWER_TIME
+            ):
+                return
+            if not self._guard.broken and self._page_answers():
+                return
+            logger.warning("The previous page hangs; starting a new browser")
+            self._guard.shut_down(self._driver)
+        self.close()
+        self._initialize_driver()
+
+    def _page_answers(self, seconds: float = _ANSWER_TIME) -> bool:
+        """Whether the current page runs a trivial script within *seconds*."""
+        try:
+            with self._guard.limit(seconds):
+                self._driver.execute_script("return 1")
+        except PageTimedOut:
+            return False
+        except Exception:
+            return True  # another problem, which the navigation will run into
+        self._guard.suspect = False
+        return True
+
+    def _fit_load_timeout(self) -> None:
+        """Let a page load end just before the time limit of the page, so that a
+        page that is only slow does not cost the browser."""
+        remaining = self._guard.remaining()
+        if remaining is None or self._applied_load_timeout is None:
+            return
+        seconds = min(self._page_load_timeout, max(remaining - 0.5, 0.1))
+        if seconds != self._applied_load_timeout:
+            self._driver.set_page_load_timeout(seconds)
+            self._applied_load_timeout = seconds
+
+    def _opened_no_page(self, url: str, started: float) -> bool:
+        """
+        Whether the navigation to *url*, begun at *started*, left the previous
+        page in place.  Chrome reports nothing when a URL turns out to be a
+        download or an empty response, but the document is then older than the
+        navigation.
+        """
+        try:
+            result = self._run_on_loaded_page(
+                "const strip = u => u.split('#')[0];"
+                " let same = false;"
+                " try { same = arguments[0].includes('#') &&"
+                " strip(new URL(arguments[0]).href) === strip(document.URL); }"
+                " catch (e) {}"
+                " return [performance.now() / 1000, same];",
+                url,
+            )
+        except NavigationError:
+            raise
+        except WebDriverException:
+            return False  # e.g. an alert is open
+        elapsed = time.monotonic() - started
+        if not isinstance(result, (list, tuple)) or len(result) != 2:
+            return False
+        age, moved_within_page = result
+        if isinstance(age, bool) or not isinstance(age, (int, float)):
+            return False
+        return age > elapsed and moved_within_page is not True
+
+    def _run_on_loaded_page(self, script: str, *args) -> Any:
+        """Run *script*, once more if it met a navigation that got stuck (a page
+        that redirects itself to a slow one).
+
+        :raises PageTimedOut: The page hangs.
+        """
+        try:
+            return self._driver.execute_script(script, *args)
+        except PageTimedOut as exc:
+            if exc.final:
+                raise
+            if not self._page_answers():
+                exc.final = True
+                raise
+        return self._driver.execute_script(script, *args)
+
+    def _leave_page(self) -> None:
+        """Open a blank page, so that nothing of the previous page can be taken
+        for the content of the requested one."""
+        try:
+            self._driver.get("about:blank")
+        except WebDriverException as exc:
+            logger.debug("Could not open a blank page: %s", error_summary(exc))
 
     def _kill_own_processes(self) -> None:
         """Force-kill the chromedriver and browser behind this client's driver,
@@ -302,6 +437,7 @@ class SeleniumClient:
                 pass  # Already gone
 
     def _initialize_driver(self):
+        self._guard.require(_START_TIME)
         options = uc.ChromeOptions()
         if self._binary_location:
             options.binary_location = self._binary_location
@@ -368,11 +504,21 @@ class SeleniumClient:
             use_subprocess=True,  # Keeps chromedriver process independent; more stable with Canary
         )
 
-        # Give Chrome more time to stabilize
-        time.sleep(self._wait_time * 3)
+        self._guard.attach(self._driver)
+        try:
+            # Give Chrome more time to stabilize
+            self._sleep(self._wait_time * 3)
 
-        self._driver.set_page_load_timeout(self._page_load_timeout)
-        self._driver.set_script_timeout(60)
+            self._driver.set_page_load_timeout(self._page_load_timeout)
+            self._applied_load_timeout = self._page_load_timeout
+            self._driver.set_script_timeout(60)
+            if not self._allow_downloads:
+                self._driver.execute_cdp_cmd(
+                    "Browser.setDownloadBehavior", {"behavior": "deny"}
+                )
+        except Exception:
+            self.close()  # do not leave a half-configured browser running
+            raise
 
         # Maximize window for better stability
         try:
@@ -407,6 +553,8 @@ class SeleniumClient:
         )
         try:
             return wait.until(lambda _: condition())
+        except NavigationError:
+            raise  # the page hangs or ran out of time
         except TimeoutException:
             return False
 
@@ -545,8 +693,10 @@ class SeleniumClient:
             el = self._driver.execute_script(_JS)
             if el is not None:
                 el.click()
-                time.sleep(0.8)
+                self._sleep(0.8)
                 return True
+        except NavigationError:
+            raise  # the page hangs or ran out of time
         except Exception:
             pass
         return False
@@ -567,10 +717,12 @@ class SeleniumClient:
         """Record the status of the current document and return the error it
         represents, if any."""
         try:
-            result = self._driver.execute_script(
+            result = self._run_on_loaded_page(
                 "const e = performance.getEntriesByType('navigation')[0];"
                 " return [document.URL, (e && e.responseStatus) || 0];"
             )
+        except NavigationError:
+            raise
         except WebDriverException:
             return None  # e.g. an alert is open; the outcome cannot be determined
         # A renderer that stopped answering can return nothing at all.
@@ -608,7 +760,7 @@ class SeleniumClient:
         # No open windows — create one via CDP
         try:
             self._driver.execute_cdp_cmd("Target.createTarget", {"url": ""})
-            time.sleep(1.0)
+            self._sleep(1.0)
             handles = self._driver.window_handles
             if handles:
                 self._driver.switch_to.window(handles[-1])
@@ -645,16 +797,16 @@ class SeleniumClient:
 
     def _refresh_and_restore(self) -> None:
         self._driver.refresh()
-        time.sleep(self._wait_time * 2)
+        self._sleep(self._wait_time * 2)
 
     def _reset_and_restore(self, url: Optional[str]) -> None:
         self.close()
-        time.sleep(self._wait_time * 2)
+        self._sleep(self._wait_time * 2)
         self._initialize_driver()
         if url:
             try:
                 self._driver.get(url)
-                time.sleep(self._wait_time)
+                self._sleep(self._wait_time)
             except WebDriverException:
                 pass  # The retried call navigates itself; a dead URL must not stop it
 
