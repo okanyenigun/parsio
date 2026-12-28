@@ -7,7 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.10] - 2026-12-28
+
+The first published version with the changes listed under 0.0.9.
+
+### Fixed
+
+- `max_page_time` ends a page on time on Windows. The clock there moves in steps
+  of about 15 ms, so a pause that used up the page's time could return without
+  raising `NavigationError`, and the next command could then close a browser that
+  was working.
+
 ## [0.0.9] - 2026-12-28
+
+Not published to PyPI: a test failed on Windows, see 0.0.10.
 
 ### Added
 
@@ -263,7 +276,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Selenium-based browser client, retry decorator, and browser use cases.
 - MIT license.
 
-[Unreleased]: https://github.com/okanyenigun/parsio/compare/v0.0.9...HEAD
+[Unreleased]: https://github.com/okanyenigun/parsio/compare/v0.0.10...HEAD
+[0.0.10]: https://github.com/okanyenigun/parsio/compare/v0.0.9...v0.0.10
 [0.0.9]: https://github.com/okanyenigun/parsio/compare/v0.0.8...v0.0.9
 [0.0.8]: https://github.com/okanyenigun/parsio/compare/v0.0.7...v0.0.8
 [0.0.7]: https://github.com/okanyenigun/parsio/compare/v0.0.6...v0.0.7

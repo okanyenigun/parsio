@@ -100,7 +100,13 @@ class PageGuard:
         if remaining is None:
             time.sleep(seconds)
             return
-        time.sleep(max(0, min(seconds, remaining)))
+        if seconds < remaining:
+            time.sleep(seconds)
+            return
+        time.sleep(max(0, remaining))
+        # Not left to the clock: on Windows it can still be a tick short of the
+        # deadline here, and the next command would get those few milliseconds.
+        self._deadline = float("-inf")
         self.require()
 
     ######## Commands ########
