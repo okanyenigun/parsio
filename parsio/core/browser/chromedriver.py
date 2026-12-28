@@ -15,6 +15,7 @@ chromedriver may be running from it; another Chrome version gets another file.
 """
 
 import json
+import logging
 import os
 import platform
 import shutil
@@ -29,6 +30,8 @@ from typing import Iterator, Optional
 from urllib.request import urlopen
 
 from undetected_chromedriver.patcher import Patcher
+
+logger = logging.getLogger(__name__)
 
 # Chrome for Testing: the latest chromedriver of each Chrome milestone (115+).
 MILESTONES_URL = (
@@ -113,7 +116,9 @@ def _download(version_main: int, path: Path) -> None:
             "your own."
         ) from exc
 
-    print(f"[INFO] Downloading chromedriver {release['version']} for Chrome {version_main}")
+    logger.info(
+        "Downloading chromedriver %s for Chrome %s", release["version"], version_main
+    )
     suffix = ".exe" if sys.platform == "win32" else ""
     # Built beside the target, so that the final rename stays on one file system.
     fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".chromedriver-", suffix=suffix)

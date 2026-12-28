@@ -1,1 +1,6 @@
-__version__ = "0.0.8"
+import logging
+
+__version__ = "0.0.9"
+
+# Silent unless the application configures logging.
+logging.getLogger(__name__).addHandler(logging.NullHandler())

@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.9] - 2026-12-28
+
+### Added
+
+- `allow_downloads` option on `create_client` and `SeleniumClient`. With
+  `allow_downloads=False` every browser the client starts, also after a restart
+  or a crash, refuses downloads. The default still saves a file that a URL
+  serves to the user's download folder.
+- `max_page_time` option: the most seconds one page may take in all, covering
+  the load, retries, scrolling and reading the source. Past it,
+  `NavigationError` ("timed out") is raised. It works from any thread, and a
+  browser that is still busy is closed. No limit by default.
+
+### Fixed
+
+- `go_to` raises `NavigationError` ("no page opened") for a URL that opens no
+  page, because it serves a download or an empty response such as 204. It used
+  to succeed and leave the previous page in place, whose content was then taken
+  for that of the new URL. The browser is left on a blank page.
+- A page whose scripts hang no longer makes the next `go_to` fail: the client
+  replaces the browser. The new one does not have the old one's cookies.
+
+### Changed
+
+- A page that stops answering after it has loaded raises `NavigationError`. It is
+  also still a selenium `TimeoutException`, as before.
+- A page that hangs while loading is not tried again; one that is only slow still
+  gets its `navigation_retries`.
+- Nothing is printed any more. Progress and retries go to the `parsio` logger of
+  the `logging` module, without chromedriver's stack traces, and are silent
+  unless the application configures logging.
+
 ## [0.0.8] - 2026-12-28
 
 ### Fixed
@@ -231,7 +263,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Selenium-based browser client, retry decorator, and browser use cases.
 - MIT license.
 
-[Unreleased]: https://github.com/okanyenigun/parsio/compare/v0.0.8...HEAD
+[Unreleased]: https://github.com/okanyenigun/parsio/compare/v0.0.9...HEAD
+[0.0.9]: https://github.com/okanyenigun/parsio/compare/v0.0.8...v0.0.9
 [0.0.8]: https://github.com/okanyenigun/parsio/compare/v0.0.7...v0.0.8
 [0.0.7]: https://github.com/okanyenigun/parsio/compare/v0.0.6...v0.0.7
 [0.0.6]: https://github.com/okanyenigun/parsio/compare/v0.0.5...v0.0.6

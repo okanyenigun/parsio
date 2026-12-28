@@ -1,5 +1,5 @@
+import logging
 import os
-import time
 from selenium.common.exceptions import (
     NoSuchElementException,
     StaleElementReferenceException,
@@ -9,7 +9,7 @@ from selenium.common.exceptions import (
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from typing import List, Optional, Dict, Any, Sequence
-from .client import SeleniumClient, resolve_client
+from .client import NavigationError, SeleniumClient, resolve_client
 from .helpers import (
     _click_next_page,
     _select_option,
@@ -24,6 +24,8 @@ from ..html.use_cases import (
     extract_text_content,
 )
 
+logger = logging.getLogger(__name__)
+
 
 def create_client(
     headless: bool = True,
@@ -36,6 +38,8 @@ def create_client(
     page_load_timeout: float = 60,
     navigation_retries: int = 2,
     driver_executable_path: Optional[str] = None,
+    allow_downloads: bool = True,
+    max_page_time: Optional[float] = None,
 ) -> SeleniumClient:
     """
     Create and return a :class:`SeleniumClient` for reuse across multiple use cases.
@@ -69,6 +73,20 @@ def create_client(
     to raise straight away and move on.  Either way the next use case starts a
     new browser.
 
+    ``max_page_time`` limits the seconds one page may take in all: loading it,
+    the retries, and everything done with it until the next navigation, such as
+    scrolling and reading the source.  Past it, ``NavigationError`` ("timed out")
+    is raised.  A page whose scripts hang costs its browser; the next use case
+    starts a new one, without the old one's cookies.
+
+    A URL that serves a file saves it to the user's download folder and raises
+    ``NavigationError``, since it opens no page.  Set ``allow_downloads=False``
+    to refuse the file::
+
+        client = create_client(allow_downloads=False, max_page_time=60)
+
+    Progress and retries are logged to the ``parsio`` logger.
+
     Chrome is located automatically.  Pass ``binary_location`` to use another
     Chrome or Chromium executable, and ``version_main`` (its major version) if
     that cannot be determined from the executable.
@@ -100,6 +118,8 @@ def create_client(
         page_load_timeout=page_load_timeout,
         navigation_retries=navigation_retries,
         driver_executable_path=driver_executable_path,
+        allow_downloads=allow_downloads,
+        max_page_time=max_page_time,
     )
 
 
@@ -227,7 +247,7 @@ def click_page_element(
         try:
             element = client.find_element_when_present(to_selenium(element_locator))
             element.click()
-            time.sleep(wait_after_click)
+            client._sleep(wait_after_click)
             return True
         except (
             NoSuchElementException,
@@ -538,7 +558,7 @@ def scrape_infinite_scroll_html(
             scrolled = client.scroll_to_bottom_slowly(
                 step=scroll_step, step_delay=step_delay
             )
-            time.sleep(pause_seconds)
+            client._sleep(pause_seconds)
 
             if not scrolled:
                 # Viewport did not move — try to dismiss any blocking overlay.
@@ -550,7 +570,7 @@ def scrape_infinite_scroll_html(
                         try:
                             btn = client.find_element_by_locator(to_selenium(ol))
                             btn.click()
-                            time.sleep(0.5)
+                            client._sleep(0.5)
                             dismissed = True
                             break
                         except (
@@ -562,21 +582,14 @@ def scrape_infinite_scroll_html(
 
                 # Second: if none of the explicit locators worked, try auto-inference.
                 if not dismissed:
-                    print(
-                        "[scrape_infinite_scroll_html] Scroll blocked — "
-                        "attempting automatic overlay detection..."
-                    )
+                    logger.info("Scroll blocked; looking for an overlay to dismiss")
                     dismissed = client.dismiss_overlays()
                     if dismissed:
-                        print(
-                            "[scrape_infinite_scroll_html] Overlay dismissed automatically. "
-                            "Retrying scroll..."
-                        )
+                        logger.info("Overlay dismissed; scrolling again")
                     else:
-                        print(
-                            "[scrape_infinite_scroll_html] WARNING: no overlay detected. "
-                            "The page may not be scrollable, or the popup uses an unusual "
-                            "structure. Try passing `overlay_locators` manually."
+                        logger.info(
+                            "No overlay found. The page may not be scrollable, or its "
+                            "popup needs to be passed as overlay_locators"
                         )
 
                 if dismissed:
@@ -584,7 +597,7 @@ def scrape_infinite_scroll_html(
                     scrolled = client.scroll_to_bottom_slowly(
                         step=scroll_step, step_delay=step_delay
                     )
-                    time.sleep(pause_seconds)
+                    client._sleep(pause_seconds)
 
                 if not scrolled:
                     # Still blocked or already at the bottom — stop.
@@ -723,7 +736,7 @@ def scrape_scrolled_page_html(
             )
             if not moved:
                 break
-            time.sleep(pause_seconds)
+            client._sleep(pause_seconds)
 
         return client.page_source
     finally:
@@ -788,7 +801,7 @@ def scrape_load_more_listing(
             try:
                 btn = client.find_element_by_locator(to_selenium(load_more_locator))
                 btn.click()
-                time.sleep(1.5)
+                client._sleep(1.5)
             except (
                 NoSuchElementException,
                 ElementClickInterceptedException,
@@ -885,7 +898,7 @@ def apply_filters_and_scrape_results(
                 )
 
             if wait_after > 0:
-                time.sleep(wait_after)
+                client._sleep(wait_after)
 
         collected: List[Dict[str, Optional[str]]] = []
         elements = client.find_elements_when_present(to_selenium(result_item_locator))
@@ -1042,6 +1055,8 @@ def submit_form(
         try:
             client.wait_for_element(to_selenium(success_locator), timeout)
             return True
+        except NavigationError:
+            raise  # the page hangs or ran out of time
         except Exception:
             return False
     finally:
@@ -1105,7 +1120,7 @@ def search_site_and_extract_results(
         if wait_for_results:
             client.wait_for_element(to_selenium(wait_for_results), timeout)
         else:
-            time.sleep(1.5)
+            client._sleep(1.5)
 
         result_elements = client.find_elements_when_present(
             to_selenium(result_item_locator)
